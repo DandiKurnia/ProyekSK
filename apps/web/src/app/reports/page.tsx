@@ -87,7 +87,6 @@ const deviceTypeLabel: Record<string, string> = {
   fingerprint_esp32: "Fingerprint Scanner",
   rfid_esp32: "RFID Reader (RC522)",
   seat_esp32: "Seat Occupancy Hub",
-  env_esp32: "Environment Sensor",
 };
 
 export default function ReportsPage() {
