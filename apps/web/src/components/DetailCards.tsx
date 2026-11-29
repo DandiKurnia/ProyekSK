@@ -1,7 +1,14 @@
 "use client";
 
-import { Monitor, Fingerprint, Armchair, ShieldCheck, Cpu } from "lucide-react";
-import type { OverviewSummary } from "@/lib/overview";
+import {
+  Monitor,
+  Fingerprint,
+  Armchair,
+  ShieldCheck,
+  Cpu,
+  Flame,
+} from "lucide-react";
+import type { FireSummary, OverviewSummary } from "@/lib/overview";
 
 function deviceIcon(type: string) {
   if (type === "face_computer") return Monitor;
@@ -86,6 +93,97 @@ export function DeviceHealthCard({
           })
         )}
       </div>
+
+      {!loading && data && <FireSensorStatus fire={data.fire} />}
+    </div>
+  );
+}
+
+/** Banner darurat global: hanya tampil saat api terdeteksi. */
+export function FireBanner({ fire }: { fire: FireSummary | null }) {
+  if (!fire || fire.is_flame !== true) return null;
+  return (
+    <div
+      role="alert"
+      className="mx-5 mt-4 rounded-xl border-2 border-aici-error bg-aici-error-bg px-4 py-3 text-xs font-semibold text-aici-error flex items-start gap-2.5"
+    >
+      <Flame className="w-4 h-4 mt-0.5 shrink-0" />
+      <div>
+        <p>
+          API TERDETEKSI —{" "}
+          {fire.device_name ?? fire.device_id ?? "sensor tidak dikenal"}
+        </p>
+        <p className="mt-0.5 text-[11px] font-mono font-normal">
+          ADC: {fire.adc_value ?? "—"} • {timeAgo(fire.updated_at)}
+          {fire.stale && " • data terakhir (stale)"}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function FireSensorStatus({ fire }: { fire: FireSummary }) {
+  const badge = !fire.table_ready
+    ? { label: "Belum siap", tone: "bg-aici-warning-bg text-aici-warning" }
+    : fire.is_flame === true
+      ? { label: "API TERDETEKSI", tone: "bg-aici-error-bg text-aici-error" }
+      : fire.is_flame === false && !fire.stale
+        ? { label: "Aman", tone: "bg-aici-success-bg text-aici-success" }
+        : fire.is_flame === false
+          ? {
+              label: "Stale",
+              tone: "bg-aici-warning-bg text-aici-warning",
+            }
+          : {
+              label: "Belum melapor",
+              tone: "bg-aici-surface-nested text-aici-muted",
+            };
+
+  return (
+    <div className="mt-3 pt-3 border-t border-aici-border">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Flame className="w-3.5 h-3.5 text-aici-muted" />
+          <p className="text-[11px] font-semibold">Sensor Api KY-026</p>
+        </div>
+        <span
+          className={`text-[10px] font-semibold px-2 py-0.5 rounded ${badge.tone}`}
+        >
+          {badge.label}
+        </span>
+      </div>
+
+      {!fire.table_ready ? (
+        <p className="mt-2 text-[10px] text-aici-muted">
+          Migrasi fire_events belum dijalankan
+          (supabase/2026-11-29_fire_events.sql).
+        </p>
+      ) : (
+        <>
+          <p className="mt-2 text-[10px] text-aici-muted font-mono truncate">
+            ADC: {fire.adc_value ?? "—"} •{" "}
+            {fire.device_name ?? fire.device_id ?? "perangkat tidak dikenal"} •{" "}
+            {timeAgo(fire.updated_at)}
+          </p>
+          {fire.recent_events.length > 0 && (
+            <ul className="mt-1.5 space-y-0.5">
+              {fire.recent_events.slice(0, 3).map((e) => (
+                <li
+                  key={e.event_id}
+                  className="flex justify-between text-[10px] font-mono text-aici-muted"
+                >
+                  <span
+                    className={e.is_flame ? "text-aici-error font-semibold" : ""}
+                  >
+                    {e.is_flame ? "API" : "Aman"} · ADC {e.adc_value ?? "—"}
+                  </span>
+                  <span>{timeAgo(e.created_at)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
     </div>
   );
 }

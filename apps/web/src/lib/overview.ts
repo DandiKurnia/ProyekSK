@@ -30,6 +30,26 @@ export interface RosterItem {
   check_out_at: string | null;
 }
 
+export interface FireEventItem {
+  event_id: string;
+  device_id: string;
+  is_flame: boolean;
+  adc_value: number | null;
+  created_at: string;
+}
+
+export interface FireSummary {
+  is_flame: boolean | null;
+  adc_value: number | null;
+  device_id: string | null;
+  device_name: string | null;
+  updated_at: string | null;
+  last_seen_at: string | null;
+  stale: boolean;
+  table_ready: boolean;
+  recent_events: FireEventItem[];
+}
+
 export interface OverviewSummary {
   date: string;
   class_id: string;
@@ -45,4 +65,5 @@ export interface OverviewSummary {
   recent: RecentItem[];
   roster: RosterItem[];
   device_offline_seconds: number;
+  fire: FireSummary;
 }
