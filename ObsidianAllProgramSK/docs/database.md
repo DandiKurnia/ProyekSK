@@ -220,6 +220,36 @@ Reader RC522 satu board dengan R503; firmware hanya melaporkan UID mentah. Tabel
 
 Satu siswa boleh punya banyak kartu (1:N). Satu kartu hanya boleh menunjuk satu siswa: bind kartu yang sudah dipakai siswa lain ditolak `409` oleh `POST /api/rfid/enroll/status` (tidak menimpa diam-diam).
 
+## 15. Fire Events (riwayat deteksi api KY-026)
+
+Sensor api KY-026 menempel di board ESP32 fingerprint (`type = 'fingerprint_esp32'`). Firmware mengirim baris serial `FLAME <0|1> <adc>` setiap status berubah + heartbeat 10 dtk; `apps/face-service` meneruskannya ke `POST /api/fire/events`. Route Handler menulis baris hanya saat status berubah (anti-banjir) dan tetap memperbarui heartbeat perangkat.
+
+| Kolom | Tipe | Constraint | Keterangan |
+|---|---|---|---|
+| `event_id` | `uuid` | PK, DEFAULT `gen_random_uuid()` | |
+| `device_id` | `text` | FK → `devices`, NOT NULL, ON DELETE CASCADE | Pemilik sensor |
+| `class_id` | `text` | FK → `classes`, NULL | Kelas perangkat saat event |
+| `is_flame` | `boolean` | NOT NULL | `true` = api terdeteksi |
+| `adc_value` | `smallint` | CHECK NULL atau 0..4095 | Nilai ADC mentah KY-026 |
+| `created_at` | `timestamptz` | NOT NULL DEFAULT `now()` | |
+
+```sql
+create table if not exists public.fire_events (
+  event_id   uuid primary key default gen_random_uuid(),
+  device_id  text not null references public.devices (device_id) on delete cascade,
+  class_id   text references public.classes (class_id),
+  is_flame   boolean not null,
+  adc_value  smallint check (adc_value is null or (adc_value >= 0 and adc_value <= 4095)),
+  created_at timestamptz not null default now()
+);
+create index fire_events_device_created_idx
+  on public.fire_events (device_id, created_at desc);
+create index fire_events_class_created_idx
+  on public.fire_events (class_id, created_at desc);
+```
+
+RLS aktif dengan policy `SELECT` untuk `authenticated` (klien browser menerima Realtime), `INSERT` hanya via service-role Route Handler. Migrasi: `supabase/2026-11-29_fire_events.sql`.
+
 ## Relasi Antar Entitas
 
 ```mermaid
@@ -233,6 +263,7 @@ erDiagram
     CLASSES ||--o{ TEACHER_CLASS_ASSIGNMENTS : "diampu"
     DEVICES ||--o{ DEVICE_COMMANDS : "antre"
     DEVICE_COMMANDS ||--o| ATTENDANCE_SESSIONS : "memicu"
+    DEVICES ||--o{ FIRE_EVENTS : "mendeteksi api"
     ATTENDANCE_SESSIONS ||--o| ATTENDANCE : "menghasilkan"
     PROFILES ||--o{ ATTENDANCE : "mengoreksi"
     DEVICES ||--o{ SEATS : "melaporkan"
@@ -432,6 +463,7 @@ Aktifkan publikasi Realtime hanya untuk tabel yang dibaca live oleh UI:
 - ~~`attendance_sessions` (UPDATE) — timeline sesi berjalan~~ — FALLBACK Wi-Fi only, skip di setup utama.
 - `seat_status` (UPDATE) — denah kursi + ringkasan okupansi
 - `devices` (UPDATE) — indikator offline + notifikasi
+- `fire_events` (INSERT) — banner darurat api + ringkasan sensor KY-026
 
 Tabel lain (`students`, `reports` via query, `app_config`) cukup via REST.
 

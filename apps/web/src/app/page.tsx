@@ -5,9 +5,10 @@ import { Sidebar } from "@/components/Sidebar";
 import { Topbar } from "@/components/Topbar";
 import { KpiGrid, SeatOccupancyCard } from "@/components/KpiCards";
 import type { OverviewSummary } from "@/lib/overview";
-import { supabase } from "@/lib/supabase";
+import { supabaseBrowser } from "@/lib/supabase-browser";
 import {
   DeviceHealthCard,
+  FireBanner,
   StudentRosterCard,
   TwoFactorDistributionCard,
 } from "@/components/DetailCards";
@@ -64,7 +65,10 @@ export default function OverviewPage() {
   // prd-admin-dashboard-full.md §7). Tanpa WebSocket gateway custom.
   useEffect(() => {
     if (!classId) return;
-    const channel = supabase
+    // Klien cookie-aware: WebSocket Realtime jalan sebagai role `authenticated`
+    // sehingga policy RLS fire_events_select_authenticated terpenuhi.
+    const sb = supabaseBrowser();
+    const channel = sb
       .channel(`overview-${classId}`)
       .on(
         "postgres_changes",
@@ -81,13 +85,18 @@ export default function OverviewPage() {
         { event: "*", schema: "public", table: "devices" },
         () => load(undefined, true)
       )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "fire_events" },
+        () => load(undefined, true)
+      )
       .subscribe((status) => {
         if (status === "SUBSCRIBED") setRealtimeLive(true);
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT")
           setRealtimeLive(false);
       });
     return () => {
-      supabase.removeChannel(channel);
+      sb.removeChannel(channel);
     };
   }, [classId, load]);
 
@@ -123,6 +132,8 @@ export default function OverviewPage() {
           onRefresh={() => load()}
           refreshing={loading}
         />
+
+        <FireBanner fire={data?.fire ?? null} />
 
         {!realtimeLive && (
           <div className="mx-5 mt-4 rounded-xl border border-aici-warning bg-aici-warning-bg px-4 py-2.5 text-xs font-medium text-aici-dark">

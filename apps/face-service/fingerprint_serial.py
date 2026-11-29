@@ -21,10 +21,12 @@ Threading: satu thread pembaca baris; semua state dikunci `_lock`.
 
 from __future__ import annotations
 
+import json
 import os
-import queue
 import threading
 import time
+import urllib.request
+from collections import deque
 from typing import Callable, Optional
 
 import serial  # pyserial
@@ -60,11 +62,14 @@ class FingerprintBridge:
         port: Optional[str] = None,
         baud: int = BAUD,
         opener: Optional[Callable[[str, int], "serial.SerialBase"]] = None,
+        poster: Optional[Callable[[str, dict], None]] = None,
     ):
         self.port = port
         self.baud = baud
         # `opener` bisa diganti di test (firmware palsu) tanpa menyentuh hardware
         self._opener = opener or (lambda p, b: serial.Serial(p, b, timeout=0.2))
+        # `poster` bisa diganti di test agar push HTTP tidak menyentuh jaringan
+        self._poster = poster or _post_json
         self._ser = None
         self._lock = threading.RLock()
         self._new = threading.Condition(self._lock)
@@ -82,6 +87,21 @@ class FingerprintBridge:
         self._enroll: Optional[dict] = None  # Progres ENROLL jari untuk polling UI
         self._card: Optional[dict] = None  # Jendela daftar kartu untuk polling UI
         self._session: dict = {"state": "idle"}
+        # Sensor api KY-026: status terakhir + hasil push ke Next.js
+        self.flame: Optional[dict] = None
+        self.flame_last_push_ok: Optional[bool] = None
+        self.flame_last_push_error: Optional[str] = None
+        self.api_url = os.environ.get("NEXT_API_URL", "http://127.0.0.1:3000").strip()
+        self.fire_device_id = os.environ.get("FIRE_DEVICE_ID", "").strip() or None
+        self.fire_heartbeat_interval = _float_env("FIRE_HEARTBEAT_PUSH_INTERVAL", 30.0)
+        self._last_flame_push_at = 0.0
+        self._last_flame_pushed_state: Optional[bool] = None
+        self._flame_pending: deque[dict] = deque(maxlen=16)
+        self._flame_inflight: Optional[dict] = None
+        self._flame_cv = threading.Condition(self._lock)
+        self._flame_worker: Optional[threading.Thread] = None
+        self._flame_stop = False
+        self._flame_retry_delay = 2.0
 
     # ---------- Koneksi ----------
     def start(self) -> None:
@@ -90,6 +110,7 @@ class FingerprintBridge:
             if self._running:
                 return
             self._running = True
+            self._flame_stop = False
         self._thread = threading.Thread(target=self._run, name="fp-serial", daemon=True)
         self._thread.start()
 
@@ -99,11 +120,17 @@ class FingerprintBridge:
             ser, self._ser = self._ser, None
             self.connected = False
             self._new.notify_all()
+            self._flame_stop = True
+            self._flame_cv.notify_all()
+            worker = self._flame_worker
         if ser is not None:
             try:
                 ser.close()
             except Exception:
                 pass
+        # Worker daemon: join singkat bila sedang menunggu antrean/retry.
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=1.0)
 
     def _run(self) -> None:
         """Loop koneksi: buka port, baca baris; kabel lepas -> coba lagi tiap 2 dtk."""
@@ -193,8 +220,106 @@ class FingerprintBridge:
                 self._card.update(stage="done", ok=False)
             elif verb in ("MATCH", "NOMATCH"):
                 self._apply_match(verb, args)
+            elif verb == "FLAME":
+                self._handle_flame(args)
 
             self._new.notify_all()  # Bangunkan penunggu perintah/sesi
+
+    # ---------- Sensor api KY-026 ----------
+    def _handle_flame(self, args: list[str]) -> None:
+        """Terapkan `FLAME <0|1> [adc]`; push ke Next.js lewat worker (non-blok)."""
+        if not args or args[0] not in ("0", "1"):
+            return  # Baris rusak: jangan sentuh state sebelumnya
+        is_flame = args[0] == "1"
+        adc: Optional[int] = None
+        if len(args) >= 2:
+            try:
+                val = int(args[1])
+            except ValueError:
+                val = -1
+            if 0 <= val <= 4095:
+                adc = val
+
+        now = time.time()
+        self.flame = {"api": is_flame, "adc": adc, "at": now}
+        if not self.api_url:
+            return  # Push HTTP dimatikan lewat NEXT_API_URL=""
+
+        effective_last_state: Optional[bool]
+        if self._flame_pending:
+            effective_last_state = bool(self._flame_pending[-1]["is_flame"])
+        elif self._flame_inflight is not None:
+            effective_last_state = bool(self._flame_inflight["is_flame"])
+        else:
+            effective_last_state = self._last_flame_pushed_state
+        state_changed = (
+            effective_last_state is None or effective_last_state != is_flame
+        )
+
+        if not state_changed:
+            # Server down / antrean sibuk: jangan banjiri deque dengan heartbeat.
+            if self._flame_pending or self._flame_inflight is not None:
+                return
+            # Heartbeat hanya untuk menjaga devices.last_seen_at tetap segar.
+            if now - self._last_flame_push_at < self.fire_heartbeat_interval:
+                return
+
+        payload: dict = {
+            "is_flame": is_flame,
+            "adc_value": adc,
+            "read_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        }
+        if self.fire_device_id:
+            payload["device_id"] = self.fire_device_id
+        if self.firmware:
+            payload["firmware_version"] = self.firmware
+        self._enqueue_flame_push(payload)
+
+    def _enqueue_flame_push(self, payload: dict) -> None:
+        """Masukkan ke antrean kecil; transisi terbaru menang. Di dalam `_lock`."""
+        if len(self._flame_pending) == self._flame_pending.maxlen:
+            self._flame_pending.popleft()  # Batasi memori; jangan buang elemen terkanan
+        self._flame_pending.append(payload)
+        if self._flame_worker is None or not self._flame_worker.is_alive():
+            self._flame_worker = threading.Thread(
+                target=self._flame_push_loop, name="flame-push", daemon=True
+            )
+            self._flame_worker.start()
+        self._flame_cv.notify()
+
+    def _flame_push_loop(self) -> None:
+        """Satu worker: kirim berurutan, retry payload gagal tanpa membuang transisi baru."""
+        url = self.api_url.rstrip("/") + "/api/fire/events"
+        while True:
+            with self._flame_cv:
+                while not self._flame_pending and not self._flame_stop:
+                    self._flame_cv.wait(1.0)
+                if self._flame_stop:
+                    self._flame_inflight = None
+                    return
+                payload = self._flame_pending.popleft()
+                self._flame_inflight = payload
+            try:
+                self._poster(url, payload)
+            except Exception as exc:
+                with self._flame_cv:
+                    self.flame_last_push_ok = False
+                    self.flame_last_push_error = str(exc)
+                    self._flame_inflight = None
+                    # Antrean kosong -> retry payload ini. Ada payload lebih baru ->
+                    # payload yang gagal sudah usang; transisi terbaru menang.
+                    if not self._flame_pending and not self._flame_stop:
+                        self._flame_pending.appendleft(payload)
+                        self._flame_cv.wait(self._flame_retry_delay)
+                if self._flame_stop:
+                    return
+                continue
+            with self._flame_cv:
+                self._flame_inflight = None
+                self.flame_last_push_ok = True
+                self.flame_last_push_error = None
+                self._last_flame_push_at = time.time()
+                self._last_flame_pushed_state = bool(payload["is_flame"])
 
     def _apply_match(self, verb: str, args: list[str]) -> None:
         """Terapkan event sidik jari ke sesi. Dipanggil sudah di dalam `_lock`."""
@@ -440,7 +565,27 @@ class FingerprintBridge:
                 "card": self.card_status(),
                 "enroll": dict(self._enroll) if self._enroll else None,
                 "session": self.session(),
+                "flame": dict(self.flame) if self.flame else None,
             }
+
+
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _post_json(url: str, payload: dict) -> None:
+    """POST JSON via stdlib; error HTTP/urllib dilempar agar worker retry."""
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=3.0) as resp:
+        resp.read()
 
 
 def _int(args: list[str], idx: int, default: int) -> int:

@@ -44,6 +44,17 @@ export async function GET(request: Request) {
         recent: [],
         roster: [],
         device_offline_seconds: 60,
+        fire: {
+          is_flame: null,
+          adc_value: null,
+          device_id: null,
+          device_name: null,
+          updated_at: null,
+          last_seen_at: null,
+          stale: true,
+          table_ready: true,
+          recent_events: [],
+        },
       });
     }
 
@@ -55,7 +66,14 @@ export async function GET(request: Request) {
     );
     const offlineSec = Number(configs["device_offline_seconds"]) || 60;
 
-    const [studentsRes, attendanceRes, seatsRes, devicesRes, recentRes] =
+    const [
+      studentsRes,
+      attendanceRes,
+      seatsRes,
+      devicesRes,
+      recentRes,
+      fireRes,
+    ] =
       await Promise.all([
         supabaseServer
           .from("students")
@@ -87,6 +105,12 @@ export async function GET(request: Request) {
           .eq("date", dateParam)
           .order("check_in_at", { ascending: false })
           .limit(10),
+        supabaseServer
+          .from("fire_events")
+          .select("event_id, device_id, is_flame, adc_value, created_at")
+          .eq("class_id", activeClassId)
+          .order("created_at", { ascending: false })
+          .limit(5),
       ]);
 
     const totalStudents = (studentsRes.data ?? []).length;
@@ -148,6 +172,62 @@ export async function GET(request: Request) {
       };
     });
 
+    // Sensor api KY-026 (supabase/2026-11-29_fire_events.sql). Sebelum migrasi
+    // dijalankan overview tetap 200 dengan fire.table_ready = false.
+    const fireMissing =
+      (fireRes.error as { code?: string } | null)?.code === "PGRST205";
+    if (fireRes.error && !fireMissing) throw fireRes.error;
+
+    const fpDevices = (devicesRes.data ?? []).filter(
+      (d) => d.type === "fingerprint_esp32"
+    );
+    type FireRow = {
+      event_id: string;
+      device_id: string;
+      is_flame: boolean;
+      adc_value: number | null;
+      created_at: string;
+    };
+    const fireCols = "event_id, device_id, is_flame, adc_value, created_at";
+    let fireRows = fireMissing
+      ? []
+      : ((fireRes.data ?? []) as unknown as FireRow[]);
+    // Event dengan class_id NULL (perangkat pindah kelas) tetap ikut via device_id.
+    if (!fireMissing && fireRows.length === 0 && fpDevices.length > 0) {
+      const fallback = await supabaseServer
+        .from("fire_events")
+        .select(fireCols)
+        .in(
+          "device_id",
+          fpDevices.map((d) => d.device_id)
+        )
+        .order("created_at", { ascending: false })
+        .limit(5);
+      if (fallback.error) throw fallback.error;
+      fireRows = (fallback.data ?? []) as unknown as FireRow[];
+    }
+
+    const latestFire = fireRows[0] ?? null;
+    const fireDevice =
+      fpDevices.find((d) => d.device_id === latestFire?.device_id) ??
+      fpDevices[0] ??
+      null;
+    const fireLastSeen = fireDevice?.last_seen_at ?? null;
+    const fireRefIso = fireLastSeen ?? latestFire?.created_at ?? null;
+    const fireRefMs = fireRefIso ? new Date(fireRefIso).getTime() : NaN;
+    const fireStale =
+      !Number.isFinite(fireRefMs) || (now - fireRefMs) / 1000 > offlineSec;
+    const fire = {
+      is_flame: latestFire?.is_flame ?? null,
+      adc_value: latestFire?.adc_value ?? null,
+      device_id: latestFire?.device_id ?? fireDevice?.device_id ?? null,
+      device_name: fireDevice?.name ?? null,
+      updated_at: latestFire?.created_at ?? null,
+      last_seen_at: fireLastSeen,
+      stale: fireMissing ? true : fireStale,
+      table_ready: !fireMissing,
+      recent_events: fireRows,
+    };
     const recent = (recentRes.data ?? []).map(
       (r: {
         attendance_id: string;
@@ -183,6 +263,7 @@ export async function GET(request: Request) {
       recent,
       roster,
       device_offline_seconds: offlineSec,
+      fire,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

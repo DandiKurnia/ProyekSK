@@ -8,7 +8,8 @@ declare
   t text;
 begin
   foreach t in array array[
-    'attendance', 'seat_status', 'seat_events', 'devices', 'fingerprint_events', 'rfid_events'
+    'attendance', 'seat_status', 'seat_events', 'devices', 'fingerprint_events', 'rfid_events',
+    'fire_events'
   ]
   loop
     begin
