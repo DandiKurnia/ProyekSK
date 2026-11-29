@@ -45,16 +45,12 @@ const SAMPLES_GUIDE = [
 export default function StudentFaceEnrollPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  // Geometri oval portrait 3:4 + rasio frame aktual: identik dengan /camera dan Python (GUIDE_ASPECT).
+  // Ukuran frame aktual dari hook bersama; kotak wajah kini mengikuti deteksi dinamis.
   const {
-    setOvalFrom,
     syncVideoSize,
     resetVideoSize,
-    ovalWidthPct,
-    ovalHeightPct,
     videoAspect,
     frameLabel,
-    ovalPx,
   } = useOvalGuide(videoRef);
 
   const [streamActive, setStreamActive] = useState(false);
@@ -105,7 +101,10 @@ export default function StudentFaceEnrollPage() {
     message: string;
   } | null>(null);
   const [facePresent, setFacePresent] = useState<boolean | null>(null);
-  const [faceHint, setFaceHint] = useState<string>(""); // alasan oval merah (terpotong / di luar oval)
+  const [facePartial, setFacePartial] = useState(false); // wajah terpotong tepi frame
+  const [faceTooSmall, setFaceTooSmall] = useState(false); // wajah terlalu jauh
+  const [faceBox, setFaceBox] = useState<[number, number, number, number] | null>(null);
+  const [faceHint, setFaceHint] = useState<string>(""); // pesan ramah saat wajah belum layak
   const presenceBusyRef = useRef(false);
 
 
@@ -116,11 +115,10 @@ export default function StudentFaceEnrollPage() {
     try {
       const res = await fetch("/api/face/health", { cache: "no-store" });
       setServiceOnline(res.ok);
-      if (res.ok) setOvalFrom(await res.json()); // oval: { rx, ry } dari face_engine.py
     } catch {
       setServiceOnline(false);
     }
-  }, [setOvalFrom]);
+  }, []);
 
   useEffect(() => {
     checkService();
@@ -164,11 +162,14 @@ export default function StudentFaceEnrollPage() {
   useEffect(() => {
     return () => stopCamera();
   }, []);
-  // Deteksi kehadiran wajah untuk pewarnaan oval: probing ringan tiap 1.2 dtk.
-  // Hijau = wajah di dalam oval panduan (sampel layak kirim); merah = info alasan.
+  // Deteksi kehadiran wajah untuk pewarnaan kotak: probing ringan tiap 1.2 dtk.
+  // Hijau = wajah utuh & cukup besar (sampel layak kirim); merah = info alasan.
   useEffect(() => {
     if (!streamActive) {
       setFacePresent(null);
+      setFacePartial(false);
+      setFaceTooSmall(false);
+      setFaceBox(null);
       setFaceHint("");
       return;
     }
@@ -191,7 +192,7 @@ export default function StudentFaceEnrollPage() {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             image_base64: cnv.toDataURL("image/jpeg", 0.6),
-            min_confidence: 0.4,
+            min_confidence: 0.37,
             margin: 0.08,
           }),
         });
@@ -199,19 +200,26 @@ export default function StudentFaceEnrollPage() {
         const d = await res.json();
         const detected = Number(d.faces_detected ?? 0) > 0;
         const inFrame = d.face_in_frame !== false; // server lama tanpa field -> anggap utuh
-        const outside = d.reason === "face_outside_oval";
-        setFacePresent(detected && inFrame && !outside);
+        const tooSmall = d.reason === "face_too_small";
+        setFacePresent(detected && inFrame && !tooSmall);
+        setFacePartial(detected && !inFrame);
+        setFaceTooSmall(detected && inFrame && tooSmall);
+        setFaceBox(
+          Array.isArray(d.face_box)
+            ? (d.face_box as [number, number, number, number])
+            : null
+        );
         setFaceHint(
           !detected
             ? ""
             : !inFrame
-            ? "Wajah terpotong tepi frame — geser ke tengah"
-            : outside
-            ? "Wajah di luar oval — dekati oval hijau"
+            ? "Wajah terpotong tepi — geser masuk frame"
+            : tooSmall
+            ? "Terlalu jauh — maju sedikit"
             : ""
         );
       } catch {
-        // Abaikan: warna oval mempertahankan status terakhir.
+        // Abaikan: warna kotak mempertahankan status terakhir.
       } finally {
         presenceBusyRef.current = false;
       }
@@ -233,7 +241,7 @@ export default function StudentFaceEnrollPage() {
     if (facePresent === false) {
       setFeedback({
         type: "error",
-        message: faceHint || "Wajah tidak terdeteksi. Posisikan wajah di dalam oval hijau sebelum mengambil sampel.",
+        message: faceHint || "Wajah tidak terdeteksi. Arahkan wajah ke kamera (posisi bebas) sebelum mengambil sampel.",
       });
       return;
     }
@@ -571,12 +579,11 @@ export default function StudentFaceEnrollPage() {
                     <span className="text-[11px] font-mono text-emerald-600 flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
                       {frameLabel}
-                      {ovalPx && ` · oval ${ovalPx}`}
                     </span>
                   )}
                 </div>
 
-                {/* Wadah ikut rasio stream asli: tanpa crop, oval FE = oval Python */}
+                {/* Wadah ikut rasio stream asli; video object-contain penuh -> overlay persen presisi */}
                 <div
                   style={{ aspectRatio: String(videoAspect ?? 4 / 3) }}
                   className="relative w-full bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center"
@@ -615,36 +622,40 @@ export default function StudentFaceEnrollPage() {
                     </div>
                   )}
 
-                  {/* Reticle oval: ukuran dari GET /health (GUIDE_RX/RY di server) */}
+                  {/* Kotak deteksi wajah dinamis (posisi bebas; tanpa oval sempit) */}
                   {streamActive && (
                     <div className="absolute inset-0 pointer-events-none">
-                      <div
-                        style={{ width: `${ovalWidthPct}%`, height: `${ovalHeightPct}%` }}
-                        className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[50%] border-2 transition-all duration-300 ${
-                          facePresent === true
-                            ? "border-emerald-400 border-solid shadow-[0_0_28px_rgba(16,185,129,0.45)]"
-                            : facePresent === false
-                            ? "border-rose-500 border-dashed shadow-[0_0_24px_rgba(244,63,94,0.4)]"
-                            : "border-white/60 border-dashed shadow-[0_0_20px_rgba(255,255,255,0.2)]"
-                        }`}
-                      />
-                      {/* Label di luar oval (bawah) agar tidak menutupi wajah */}
-                      <div
-                        className="absolute left-1/2 -translate-x-1/2 flex justify-center"
-                        style={{ top: `calc(50% + ${ovalHeightPct / 2}% + 8px)` }}
-                      >
+                      {faceBox && (
+                        <div
+                          style={{
+                            left: `${faceBox[0] * 100}%`,
+                            top: `${faceBox[1] * 100}%`,
+                            width: `${faceBox[2] * 100}%`,
+                            height: `${faceBox[3] * 100}%`,
+                          }}
+                          className={`absolute rounded-lg border-2 transition-all duration-200 ${
+                            facePresent === true
+                              ? "border-emerald-400 border-solid shadow-[0_0_28px_rgba(16,185,129,0.45)]"
+                              : facePartial || faceTooSmall
+                              ? "border-rose-500 border-dashed shadow-[0_0_24px_rgba(244,63,94,0.4)]"
+                              : "border-white/70 border-dashed"
+                          }`}
+                        />
+                      )}
+                      {/* Panduan lembut di bawah frame, tidak menutupi wajah */}
+                      <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
                         <span
                           className={`text-[10px] font-semibold px-2 py-0.5 rounded-full text-white whitespace-nowrap transition-colors ${
                             facePresent === true
                               ? "bg-emerald-600/85"
-                              : facePresent === false
+                              : facePartial || faceTooSmall
                               ? "bg-rose-600/85"
                               : "bg-black/60"
                           }`}
                         >
                           {facePresent === true
                             ? "Wajah Terdeteksi — Siap Ambil"
-                            : faceHint || "Posisikan Wajah di Oval"}
+                            : faceHint || "Arahkan wajah ke kamera — posisi bebas"}
                         </span>
                       </div>
                     </div>
@@ -690,7 +701,7 @@ export default function StudentFaceEnrollPage() {
                   <li>Cahaya depan merata — hindari lampu tepat di belakang siswa.</li>
                   <li>Ambil 5 sudut berbeda (lurus, serong kiri, serong kanan, mundur, netral).</li>
                   <li>Wajah memenuhi ~1/3 layar tanpa masker atau kacamata hitam.</li>
-                  <li>Sistem merata-ratakan 5 embedding menjadi 1 vektor stabil (L2-normalized).</li>
+                  <li>Sistem menyimpan tiap sudut sebagai template terpisah (maks. 10) dan memakai skor terbaik.</li>
                 </ul>
               </div>
             </div>

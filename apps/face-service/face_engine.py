@@ -28,9 +28,12 @@ SFACE_PATH = os.path.join(BASE_DIR, "models", "face_recognition_sface_2021dec.on
 DB_PATH = os.path.join(BASE_DIR, "embeddings_yunet.npz")
 
 # Parameter keputusan pengenalan wajah:
-THRESHOLD = 0.40  # Batas minimal skor cosine similarity agar dianggap cocok (default OpenCV 0.363)
+THRESHOLD = 0.37  # Batas minimal skor cosine (masih di atas default resmi OpenCV SFace 0.363)
 MARGIN = 0.08  # Selisih minimal skor peringkat 1 vs peringkat 2 (cegah salah tempel wajah mirip)
-DET_WIDTH = 240  # Lebar frame saat masuk YuNet (makin kecil makin cepat; 240 px cukup untuk <2 m)
+DET_WIDTH = 320  # Lebar frame saat masuk YuNet (240 px terlalu kecil untuk wajah agak miring)
+DET_SCORE_THRESHOLD = 0.70  # Ambang keyakinan YuNet; 0.90 default terlalu ketat untuk sudut/pencahayaan
+MAX_TEMPLATES = 10  # Maksimum vektor template per siswa (multi-sudut, bukan rata-rata tunggal)
+MIN_FACE_HEIGHT_RATIO = 0.10  # Tinggi kotak wajah minimal 10% tinggi frame (bebas resolusi)
 
 # Metadata versi model untuk dilaporkan oleh endpoint GET /health
 MODEL_VERSIONS = {
@@ -54,19 +57,50 @@ def _download(url, path):
 _download(YUNET_URL, YUNET_PATH)
 _download(SFACE_URL, SFACE_PATH)
 
-# Muat model detektor wajah YuNet (ukuran input awal diset 240x240, nanti disesuaikan tiap frame)
-detector = cv2.FaceDetectorYN.create(YUNET_PATH, "", (DET_WIDTH, DET_WIDTH))
+# Muat model detektor wajah YuNet (input disesuaikan tiap frame oleh `detect`)
+detector = cv2.FaceDetectorYN.create(
+    YUNET_PATH,
+    "",
+    (DET_WIDTH, DET_WIDTH),
+    score_threshold=DET_SCORE_THRESHOLD,
+    nms_threshold=0.3,
+    top_k=5000,
+)
 # Muat model pengenal wajah SFace (mengubah crop wajah jadi vektor 128 angka)
 recognizer = cv2.FaceRecognizerSF.create(SFACE_PATH, "")
 
 
 # --- PENYIMPANAN EMBEDDING LOKAL (.NPZ) ---
+def _normalize_templates(arr):
+    """Paksa array jadi 2D float32 (K, 128) dengan tiap baris ternormalisasi L2.
+
+    Terima 1D (128,) lama maupun 2D (K, 128) baru. Baris ber-norm 0 dibuang.
+    Selalu kembalikan float32, walau input kosong -> shape (0, 128).
+    """
+    a = np.asarray(arr, dtype=np.float32)
+    if a.size == 0:
+        return np.zeros((0, 128), dtype=np.float32)
+    if a.ndim == 1:
+        a = a.reshape(1, -1)
+    else:
+        a = a.reshape(a.shape[0], -1)
+    if a.shape[1] == 0:
+        return np.zeros((0, 128), dtype=np.float32)
+    norms = np.linalg.norm(a, axis=1)
+    a = a[norms > 0]
+    if a.shape[0] == 0:
+        return np.zeros((0, 128), dtype=np.float32)
+    return (a / np.linalg.norm(a, axis=1, keepdims=True)).astype(np.float32)
+
+
 def load_db():
-    """Baca seluruh embedding siswa dari `embeddings_yunet.npz` ke dict Python di RAM."""
+    """Baca seluruh embedding siswa ke RAM; tiap entri dinormalisasi jadi (K, 128).
+
+    100% kompatibel mundur: file `.npz` lama berformat 1D (128,) otomatis naik ke 2D.
+    """
     if os.path.exists(DB_PATH):  # Kalau file .npz sudah pernah dibuat
         data = np.load(DB_PATH, allow_pickle=True)  # Buka arsip numpy (.npz)
-        # Kembalikan dict {"student_id": array float32 shape (128,)}
-        return {k: data[k].astype(np.float32) for k in data.files}
+        return {k: _normalize_templates(data[k]) for k in data.files}
     return {}  # Kalau belum ada siswa terdaftar, kembalikan dict kosong
 
 
@@ -168,12 +202,15 @@ def log_oval(cx, cy, bw, bh, quality, reason):
 
 
 def face_quality(frame, face):
-    """Cek wajah utuh di frame DAN seluruh kotaknya berada di dalam oval panduan.
+    """Cek wajah utuh di frame + ukuran minimal; posisi bebas (bukan wajah di oval).
 
     - `in_frame`: kotak wajah tidak terpotong tepi kamera. Wajah separuh bikin crop
       SFace meleset sehingga skor cosine jadi sampah.
-    - `in_guide`: keempat sudut kotak wajah di dalam elips panduan (bukan hanya titik
-      tengahnya) — aturan ini sama persis dengan geometri oval di klien.
+    - `size_ok`: tinggi kotak >= MIN_FACE_HEIGHT_RATIO * tinggi frame (rasio, bukan
+      piksel absolut, supaya sama untuk frame probe 320x180 maupun scan 1280x720).
+    - `norm_box`: [x, y, w, h] ternormalisasi 0..1 agar UI bisa menggambar kotak.
+    - Field lama (`in_frame`, `in_guide`, `oval_need`, `coverage`, `box`) tetap ada
+      demi kompatibilitas main.py / test_yunet_box.py / oval_log.csv.
     """
     h, w = frame.shape[:2]  # Ukuran frame asli (bukan frame kecil YuNet)
     x, y, bw, bh = [float(v) for v in face[:4]]  # Kotak wajah [x, y, lebar, tinggi]
@@ -185,12 +222,20 @@ def face_quality(frame, face):
     cx, cy = x + bw / 2.0, y + bh / 2.0  # Titik tengah wajah (piksel)
     need = oval_need(cx, cy, bw, bh, w, h)  # Faktor skala (<= 1.0 = muat di oval panduan)
     coverage = (bw * bh) / float(w * h) if w and h else 0.0  # Porsi frame yang ditempati wajah
+    size_ok = bool(h > 0 and (bh / float(h)) >= MIN_FACE_HEIGHT_RATIO)
+    # Kotak ternormalisasi 0..1 (di-clamp agar UI tidak menggambar keluar frame).
+    nx = min(max(x / w, 0.0), 1.0) if w else 0.0
+    ny = min(max(y / h, 0.0), 1.0) if h else 0.0
+    nw = min(max(bw / w, 0.0), 1.0 - nx) if w else 0.0
+    nh = min(max(bh / h, 0.0), 1.0 - ny) if h else 0.0
     return {
         "in_frame": bool(in_frame),
         "in_guide": bool(need <= 1.0),
         "oval_need": round(need, 4),  # Dipakai fit_oval.py & log CSV
         "coverage": round(coverage, 4),
         "box": [int(x), int(y), int(bw), int(bh)],
+        "size_ok": size_ok,
+        "norm_box": [round(nx, 4), round(ny, 4), round(nw, 4), round(nh, 4)],
     }
 
 
@@ -211,33 +256,59 @@ def cosine(a, b):
         cv2.FaceRecognizerSF_FR_COSINE))  # Makin mendekati 1.0 berarti makin mirip
 
 
-def enroll_embedding(db, name, emb):
-    """Rata-rata sampel baru ke data lama; kembalikan db (belum disimpan).
+def set_student_embeddings(db, name, embs):
+    """Simpan ulang SELURUH template siswa dari satu sesi enroll (menimpa data lama).
 
-    Catatan: karena dirata-ratakan berurutan `(lama + baru) / 2`, sampel terakhir
-    punya bobot paling besar. Setelah digabung, vektor dinormalisasi L2 (panjang = 1).
+    Tiap embedding dinormalisasi L2, lalu maksimum MAX_TEMPLATES vektor disimpan
+    sebagai array 2D (K, 128) float32. Re-enroll = bersih, tanpa pembobotan timpang
+    `(lama + baru) / 2` yang membuat sampel awal nyaris tak berpengaruh.
     """
-    emb = emb.astype(np.float32)  # Pastikan tipe float32
-    if name in db:  # Kalau siswa sudah punya vektor sebelumnya (sampel ke-2 dst.):
-        emb = (db[name] + emb) / 2  # Rata-ratakan vektor lama dengan vektor sampel baru
-    db[name] = emb / np.linalg.norm(emb)  # Normalisasi L2 agar panjang vektor = 1.0
+    tpl = _normalize_templates(embs)
+    if tpl.shape[0] == 0:  # Tidak ada vektor valid: jangan rusak data lama
+        return db
+    db[name] = tpl[:MAX_TEMPLATES].astype(np.float32)
+    return db
+
+
+def enroll_embedding(db, name, emb):
+    """Tambahkan 1 embedding ke stack (K, 128) milik `name`; FIFO bila penuh.
+
+    Dipakai mode keyboard `main.py`. Tidak lagi merata-ratakan: tiap sudut wajah
+    disimpan sebagai template sendiri sehingga `recognize()` bisa ambil yang terbaik.
+    """
+    tpl = _normalize_templates(emb)
+    if tpl.shape[0] == 0:  # Vektor nol: abaikan
+        return db
+    baru = tpl[0].reshape(1, -1)
+    lama = _normalize_templates(db[name]) if name in db else np.zeros((0, 128), np.float32)
+    stack = np.vstack([lama, baru]) if lama.shape[0] else baru
+    db[name] = stack[-MAX_TEMPLATES:].astype(np.float32)  # Buang slot terlama (FIFO)
     return db
 
 
 def recognize(emb, db, threshold=THRESHOLD, margin=MARGIN):
     """Kembalikan (nama|None, skor terbaik).
 
+    Skor siswa = max cosine terhadap SEMUA template-nya (1D lama atau 2D baru).
     Lolos bila: skor >= threshold DAN (bila DB >1 wajah) selisih ke skor
     kedua >= margin. Mencegah wajah asing yg mirip dua orang sekaligus
     langsung menempel ke salah satunya.
     """
-    # Hitung skor cosine wajah input (`emb`) terhadap setiap siswa yang ada di `db`
-    scores = [(name, cosine(emb, ref)) for name, ref in db.items()]
+    q = _normalize_templates(emb)
+    if q.shape[0] == 0:  # Vektor input nol: tidak mungkin cocok
+        return None, -1.0
+    q = q[0]
+    scores = []
+    for name, refs in db.items():
+        refs2 = _normalize_templates(refs)
+        if refs2.shape[0] == 0:  # Entri rusak/kosong: lewati
+            continue
+        scores.append((name, max(cosine(q, ref) for ref in refs2)))
     if not scores:  # Kalau database `.npz` masih kosong (0 siswa):
         return None, -1.0
     scores.sort(key=lambda s: s[1], reverse=True)  # Urutkan dari skor tertinggi ke terendah
     best_name, best_score = scores[0]  # Kandidat peringkat 1 (skor tertinggi)
-    if best_score < threshold:  # Syarat 1: skor peringkat 1 wajib >= ambang batas (0.40)
+    if best_score < threshold:  # Syarat 1: skor peringkat 1 wajib >= ambang batas (0.37)
         return None, best_score  # Gagal: wajah tidak cukup mirip siapa pun
     if len(scores) > 1 and (best_score - scores[1][1]) < margin:  # Syarat 2: unggul >= 0.08 dari peringkat 2
         return None, best_score  # Gagal ("ambiguous"): terlalu mirip dua siswa sekaligus

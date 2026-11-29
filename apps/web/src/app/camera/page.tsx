@@ -37,6 +37,8 @@ interface RecognizeResult {
   confidence: number;
   threshold_used: number;
   reason?: string | null;
+  /** Kotak wajah [x, y, w, h] ternormalisasi 0..1 dari face-service (untuk overlay). */
+  face_box?: [number, number, number, number] | null;
   timestamp: string;
 }
 
@@ -53,16 +55,12 @@ const factorCause = (reason?: string | null) =>
 export default function CameraKioskPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  // Geometri oval + ukuran frame aktual dari hook bersama (sama dengan /students/enroll + Python).
+  // Ukuran frame aktual dari hook bersama; kotak wajah kini mengikuti deteksi dinamis.
   const {
-    setOvalFrom,
     syncVideoSize,
     resetVideoSize,
     videoAspect,
     frameLabel,
-    ovalWidthPct,
-    ovalHeightPct,
-    ovalPx,
   } = useOvalGuide(videoRef);
   const [streamActive, setStreamActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -73,10 +71,11 @@ export default function CameraKioskPage() {
   const [scanning, setScanning] = useState(false);
   const [autoScan, setAutoScan] = useState(false);
   const [lastResult, setLastResult] = useState<RecognizeResult | null>(null);
-  const [minConfidence, setMinConfidence] = useState<number>(0.4);
+  const [minConfidence, setMinConfidence] = useState<number>(0.37);
   const [facePresent, setFacePresent] = useState<boolean | null>(null);
   const [facePartial, setFacePartial] = useState(false); // wajah terdeteksi tapi terpotong tepi frame
-  const [faceOutside, setFaceOutside] = useState(false); // seluruh kotak wajah di luar oval panduan
+  const [faceTooSmall, setFaceTooSmall] = useState(false); // wajah terlalu jauh untuk embedding stabil
+  const [faceBox, setFaceBox] = useState<[number, number, number, number] | null>(null);
 
   interface TwoFa {
     state: "waiting" | "verified" | "failed" | "expired" | "error";
@@ -226,7 +225,6 @@ export default function CameraKioskPage() {
         registered_faces: data.registered_faces ?? 0,
         students: data.students ?? [],
       });
-      setOvalFrom(data); // oval: { ry, aspect } dari GUIDE_RY/GUIDE_ASPECT di face_engine.py
     } catch (err: unknown) {
       setHealth({
         status: "offline",
@@ -236,7 +234,7 @@ export default function CameraKioskPage() {
             : "Service FastAPI lokal belum aktif",
       });
     }
-  }, [setOvalFrom]);
+  }, []);
 
   useEffect(() => {
     checkHealth();
@@ -300,7 +298,9 @@ export default function CameraKioskPage() {
     setStreamActive(false);
     resetVideoSize(); // wadah kembali ke 4:3 sampai stream baru terukur
     setFacePresent(null);
-    setFaceOutside(false);
+    setFaceTooSmall(false);
+    setFacePartial(false);
+    setFaceBox(null);
   };
   // 4. Capture 1 frame & kirim ke /api/face/recognize
   const captureAndRecognize = useCallback(async () => {
@@ -310,8 +310,7 @@ export default function CameraKioskPage() {
 
     setScanning(true);
     try {
-      // Kirim frame utuh (tanpa mask elips): oval murni panduan UI, bukan filter piksel.
-      // Kalau dipotong/masking, wajah yang sedikit keluar oval bisa gagal terdeteksi.
+      // Kirim frame utuh (tanpa mask elips): posisi wajah bebas, tidak dipaksa ke oval.
       const canvas = canvasRef.current ?? document.createElement("canvas");
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
@@ -348,6 +347,7 @@ export default function CameraKioskPage() {
           confidence: Number(data.confidence ?? 0),
           threshold_used: Number(data.threshold_used ?? minConfidence),
           reason: data.reason ?? null,
+          face_box: Array.isArray(data.face_box) ? data.face_box : null,
           timestamp: now,
         });
         // Wajah cocok -> kunci sesi, tunggu faktor kedua (TTL 30 dtk di server).
@@ -393,12 +393,13 @@ export default function CameraKioskPage() {
     return () => clearInterval(timer);
   }, [autoScan, streamActive]);
 
-  // 6. Probing ringan tiap 1.2 dtk: warna oval mengikuti ada/tidaknya wajah di frame.
+  // 6. Probing ringan tiap 1.2 dtk: kotak wajah dinamis mengikuti deteksi.
   useEffect(() => {
     if (!streamActive) {
       setFacePresent(null);
       setFacePartial(false);
-      setFaceOutside(false);
+      setFaceTooSmall(false);
+      setFaceBox(null);
       return;
     }
     let alive = true;
@@ -426,10 +427,15 @@ export default function CameraKioskPage() {
         const d = await res.json();
         const detected = Number(d.faces_detected ?? 0) > 0;
         const inFrame = d.face_in_frame !== false; // server lama tanpa field -> anggap utuh
-        const outside = d.reason === "face_outside_oval";
-        setFacePresent(detected && inFrame && !outside);
+        const tooSmall = d.reason === "face_too_small";
+        setFacePresent(detected && inFrame && !tooSmall);
         setFacePartial(detected && !inFrame);
-        setFaceOutside(outside);
+        setFaceTooSmall(detected && inFrame && tooSmall);
+        setFaceBox(
+          Array.isArray(d.face_box)
+            ? (d.face_box as [number, number, number, number])
+            : null
+        );
       } catch {
         // Biarkan status terakhir: gangguan jaringan tidak mengubah warna.
       }
@@ -491,12 +497,11 @@ export default function CameraKioskPage() {
                 <span className="text-[11px] font-mono text-emerald-600 flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
                   {frameLabel}
-                  {ovalPx && ` · oval ${ovalPx}`}
                 </span>
               )}
             </div>
 
-            {/* Wadah ikut rasio stream asli: tanpa crop, oval FE = oval Python */}
+            {/* Wadah ikut rasio stream asli; video object-contain penuh -> overlay persen presisi */}
             <div
               style={{ aspectRatio: String(videoAspect ?? 4 / 3) }}
               className="relative w-full bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center"
@@ -543,37 +548,37 @@ export default function CameraKioskPage() {
                 </div>
               )}
 
-              {/* Reticle oval: ukuran dari GET /health (GUIDE_RX/RY di server) */}
+              {/* Kotak deteksi wajah dinamis (posisi bebas; tanpa oval sempit) */}
               {streamActive && (
                 <div className="absolute inset-0 pointer-events-none">
-                  <div
-                    style={{ width: `${ovalWidthPct}%`, height: `${ovalHeightPct}%` }}
-                    className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[50%] border-2 transition-all duration-300 ${
-                      scanning
-                        ? "border-amber-400 border-dashed shadow-[0_0_24px_rgba(251,191,36,0.45)] animate-pulse"
-                        : facePresent === true
-                        ? "border-emerald-400 border-solid shadow-[0_0_28px_rgba(16,185,129,0.45)]"
-                        : facePartial || faceOutside
-                        ? "border-rose-500 border-dashed shadow-[0_0_24px_rgba(244,63,94,0.4)] animate-pulse"
-                        : facePresent === false
-                        ? "border-rose-500 border-dashed shadow-[0_0_24px_rgba(244,63,94,0.4)]"
-                        : "border-white/60 border-dashed shadow-[0_0_20px_rgba(255,255,255,0.2)]"
-                    }`}
-                  />
-                  {/* Label di luar oval (bawah) agar tidak menutupi wajah */}
-                  <div
-                    className="absolute left-1/2 -translate-x-1/2 flex justify-center"
-                    style={{ top: `calc(50% + ${ovalHeightPct / 2}% + 8px)` }}
-                  >
+                  {faceBox && (
+                    <div
+                      style={{
+                        left: `${faceBox[0] * 100}%`,
+                        top: `${faceBox[1] * 100}%`,
+                        width: `${faceBox[2] * 100}%`,
+                        height: `${faceBox[3] * 100}%`,
+                      }}
+                      className={`absolute rounded-lg border-2 transition-all duration-200 ${
+                        scanning
+                          ? "border-amber-400 border-dashed shadow-[0_0_24px_rgba(251,191,36,0.45)]"
+                          : facePresent === true
+                          ? "border-emerald-400 border-solid shadow-[0_0_28px_rgba(16,185,129,0.45)]"
+                          : facePartial || faceTooSmall
+                          ? "border-rose-500 border-dashed shadow-[0_0_24px_rgba(244,63,94,0.4)]"
+                          : "border-white/70 border-dashed"
+                      }`}
+                    />
+                  )}
+                  {/* Panduan lembut di bawah frame, tidak menutupi wajah */}
+                  <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
                     <span
                       className={`text-[10px] font-semibold px-2 py-0.5 rounded-full text-white whitespace-nowrap transition-colors ${
                         scanning
                           ? "bg-amber-600/85"
                           : facePresent === true
                           ? "bg-emerald-600/85"
-                          : facePartial || faceOutside
-                          ? "bg-rose-600/85"
-                          : facePresent === false
+                          : facePartial || faceTooSmall
                           ? "bg-rose-600/85"
                           : "bg-black/60"
                       }`}
@@ -583,12 +588,10 @@ export default function CameraKioskPage() {
                         : facePresent === true
                         ? "Wajah Terdeteksi — Siap Scan"
                         : facePartial
-                        ? "Wajah Belum Utuh — Masuk ke Oval"
-                        : faceOutside
-                        ? "Wajah Di Luar Oval — Masuk ke Lingkaran"
-                        : facePresent === false
-                        ? "Wajah Tidak Terdeteksi"
-                        : "Posisikan Wajah di Oval"}
+                        ? "Wajah Terpotong Tepi — Geser Masuk Frame"
+                        : faceTooSmall
+                        ? "Wajah Terlalu Jauh — Maju Sedikit ke Kamera"
+                        : "Arahkan wajah ke kamera — posisi bebas"}
                     </span>
                   </div>
                 </div>
@@ -705,7 +708,7 @@ export default function CameraKioskPage() {
                   Belum ada pembacaan wajah
                 </p>
                 <p className="text-[11px] text-aici-muted max-w-xs">
-                  Arahkan wajah ke kotak panduan lalu klik &ldquo;Scan Wajah&rdquo;
+                  Arahkan wajah ke kamera (posisi bebas) lalu klik &ldquo;Scan Wajah&rdquo;
                   atau aktifkan Auto-Scan.
                 </p>
               </div>
@@ -823,19 +826,19 @@ export default function CameraKioskPage() {
                         ? "Wajah Tidak Terdeteksi"
                         : lastResult.reason === "partial_face"
                         ? "Wajah Belum Utuh — Ulangi"
-                        : lastResult.reason === "face_outside_oval"
-                        ? "Wajah Di Luar Oval — Ulangi"
+                        : lastResult.reason === "face_too_small"
+                        ? "Wajah Terlalu Jauh — Ulangi"
                         : lastResult.reason === "ambiguous"
                         ? "Wajah Ambigu — Verifikasi Ulang"
                         : "Wajah Belum Terdaftar"}
                     </span>
                     <p className="text-xs text-aici-muted mt-1">
                       {lastResult.reason === "no_face" || lastResult.faces_detected === 0
-                        ? "Tidak ada wajah valid dalam frame kamera. Pastikan pencahayaan cukup dan wajah menghadap lurus."
+                        ? "Tidak ada wajah valid dalam frame kamera. Pastikan pencahayaan cukup dan posisi wajah menghadap kamera."
                         : lastResult.reason === "partial_face"
-                        ? "Sebagian wajah keluar dari frame. Posisikan seluruh wajah (dahi sampai dagu) di dalam oval, lalu pindai lagi."
-                        : lastResult.reason === "face_outside_oval"
-                        ? "Wajah terdeteksi tapi di luar lingkaran panduan. Geser hingga seluruh wajah masuk ke dalam oval, lalu pindai lagi."
+                        ? "Sebagian wajah keluar dari frame. Posisikan seluruh wajah (dahi sampai dagu) di dalam frame, lalu pindai lagi."
+                        : lastResult.reason === "face_too_small"
+                        ? "Wajah terlalu jauh — maju sedikit ke kamera, lalu pindai lagi."
                         : lastResult.reason === "ambiguous"
                         ? `Skor (${(lastResult.confidence * 100).toFixed(1)}%) terlalu dekat dengan 2 wajah. Mendekat ke kamera / perbaiki cahaya, lalu pindai lagi.`
                         : `Skor kemiripan (${(lastResult.confidence * 100).toFixed(1)}%) di bawah batas minimum (${lastResult.threshold_used}).`}
@@ -863,7 +866,7 @@ export default function CameraKioskPage() {
                 className="w-full accent-aici-dark cursor-pointer"
               />
               <p className="text-[10px] text-aici-muted">
-                Default: 0.40 (SFace cosine). Naikkan jika false positive tinggi.
+                Default: 0.37 (SFace cosine). Naikkan jika false positive tinggi.
               </p>
             </div>
           </div>
