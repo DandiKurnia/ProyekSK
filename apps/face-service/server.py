@@ -96,7 +96,8 @@ class RecognizeResponse(BaseModel):
     student_id: Optional[str] = None  # NIS yang cocok; None bila gagal/tidak dikenal
     confidence: float  # Skor cosine tertinggi (0.0-1.0)
     threshold_used: float  # Ambang yang dipakai pada pengecekan ini
-    reason: Optional[str] = None  # "no_face" | "partial_face" | "face_outside_oval" | "below_threshold" | "ambiguous" | None
+    reason: Optional[str] = None  # "no_face" | "partial_face" | "face_too_small" | "below_threshold" | "ambiguous" | None
+    face_box: Optional[List[float]] = None  # Kotak wajah [x, y, w, h] ternormalisasi 0..1 untuk overlay UI
 
 
 # Format input POST /enroll
@@ -146,14 +147,18 @@ def recognize(req: RecognizeRequest):
             "confidence": 0.0,
             "threshold_used": req.min_confidence,
             "reason": "no_face",  # UI bisa tampilkan "wajah tidak terdeteksi"
+            "face_box": None,
         }
 
     face = fe.biggest(faces)  # 4. Ambil wajah terluas (paling dekat kamera)
-    quality = fe.face_quality(img, face)  # 5. Kotak wajah utuh + masuk oval?
+    quality = fe.face_quality(img, face)  # 5. Kotak utuh + ukuran minimal (posisi bebas)
     h, w = img.shape[:2]  # Ukuran frame untuk normalisasi koordinat
     x, y, bw, bh = [float(v) for v in face[:4]]
-    fe.log_oval((x + bw / 2) / w, (y + bh / 2) / h, bw / w, bh / h, quality, "pending")
-    if not quality["in_frame"]:  # Setengah wajah: belum terdeteksi (landmark separuh -> skor sampah)
+    norm_box = quality["norm_box"]
+    cx, cy, nw, nh = (x + bw / 2) / w, (y + bh / 2) / h, bw / w, bh / h
+
+    if not quality["in_frame"]:  # Setengah wajah: landmark separuh -> skor sampah
+        fe.log_oval(cx, cy, nw, nh, quality, "partial_face")
         return {
             "faces_detected": len(faces),
             "face_in_frame": False,
@@ -161,9 +166,11 @@ def recognize(req: RecognizeRequest):
             "student_id": None,
             "confidence": 0.0,
             "threshold_used": req.min_confidence,
-            "reason": "partial_face",  # UI: "posisikan wajah penuh di dalam oval"
+            "reason": "partial_face",  # UI: geser wajah masuk frame
+            "face_box": norm_box,
         }
-    if not quality["in_guide"]:  # Wajah di luar oval panduan: UI merah, scan ditolak
+    if not quality["size_ok"]:  # Wajah terlalu kecil/jauh untuk embedding yang stabil
+        fe.log_oval(cx, cy, nw, nh, quality, "face_too_small")
         return {
             "faces_detected": len(faces),
             "face_in_frame": True,
@@ -171,16 +178,18 @@ def recognize(req: RecognizeRequest):
             "student_id": None,
             "confidence": 0.0,
             "threshold_used": req.min_confidence,
-            "reason": "face_outside_oval",  # UI: "masuk ke dalam oval"
+            "reason": "face_too_small",  # UI: maju sedikit ke kamera
+            "face_box": norm_box,
         }
 
     emb = fe.embed(img, face)  # 6. Align 112x112 + ekstrak vektor 128 angka (SFace)
     margin_val = req.margin if req.margin is not None else fe.MARGIN  # Jaga margin tidak None
-    name, score = fe.recognize(  # 7. Cosine vs semua siswa di `db` (threshold + margin)
+    name, score = fe.recognize(  # 7. Cosine vs semua template siswa (threshold + margin)
         emb, db, threshold=req.min_confidence, margin=margin_val
     )
 
-    if name is not None:  # 8. Lolos ambang (>=0.40) DAN lolos margin (>=0.08):
+    if name is not None:  # 8. Lolos ambang DAN margin:
+        fe.log_oval(cx, cy, nw, nh, quality, "matched")
         return {
             "faces_detected": len(faces),
             "face_in_frame": True,
@@ -189,9 +198,11 @@ def recognize(req: RecognizeRequest):
             "confidence": round(score, 4),  # Bulatkan 4 desimal
             "threshold_used": req.min_confidence,
             "reason": None,
+            "face_box": norm_box,
         }
     # 9. Gagal cocok: skor di bawah ambang, atau mirip 2 orang (selisih juara 1-2 < margin)
     reason = "below_threshold" if score < req.min_confidence else "ambiguous"
+    fe.log_oval(cx, cy, nw, nh, quality, reason)
     return {
         "faces_detected": len(faces),
         "face_in_frame": True,
@@ -200,6 +211,7 @@ def recognize(req: RecognizeRequest):
         "confidence": round(score, 4) if score >= 0 else 0.0,  # db kosong -> score -1 -> tulis 0.0
         "threshold_used": req.min_confidence,
         "reason": reason,
+        "face_box": norm_box,
     }
 
 
@@ -214,7 +226,8 @@ def enroll(req: EnrollRequest):
         )
 
     valid_samples = 0  # Hitung foto yang benar-benar ada wajahnya
-    skipped = 0  # Sampel lolos deteksi tapi di luar oval / terpotong
+    skipped = 0  # Sampel tanpa wajah / terpotong / terlalu kecil
+    valid_embs = []  # Seluruh embedding valid dalam satu sesi enroll
     for idx, b64 in enumerate(req.images_base64):
         img = _decode_b64(b64)  # Decode foto ke-idx
         faces = fe.detect(img)  # Cari wajah dengan YuNet
@@ -222,19 +235,20 @@ def enroll(req: EnrollRequest):
             skipped += 1
             continue
         face = fe.biggest(faces)  # Ambil wajah terluas di foto itu
-        q = fe.face_quality(img, face)  # Aturan sama dengan /recognize: utuh + di dalam oval
-        if not q["in_frame"] or not q["in_guide"]:
-            skipped += 1  # Wajah terpotong tepi / di luar oval -> sampel dibuang
+        q = fe.face_quality(img, face)  # Utuh di frame + ukuran cukup; posisi bebas
+        if not q["in_frame"] or not q["size_ok"]:
+            skipped += 1  # Wajah terpotong tepi / terlalu kecil -> sampel dibuang
             continue
-        emb = fe.embed(img, face)  # Ekstrak vektor 128-d (SFace)
-        fe.enroll_embedding(db, student_id, emb)  # Rata-rata + L2 normalize ke db[student_id]
+        valid_embs.append(fe.embed(img, face))  # Ekstrak vektor 128-d (SFace)
         valid_samples += 1  # Sampel valid bertambah
-    if valid_samples == 0:  # Tidak satu pun foto berisi wajah -> 422 (body valid, isi tak bisa diproses)
+    if valid_samples == 0:  # Tidak satu pun foto berisi wajah -> 422, data lama utuh
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Tidak ada wajah valid yang terdeteksi dari seluruh sampel ({skipped} ditolak: wajah kosong/terpotong/di luar oval)",
+            detail=f"Tidak ada wajah valid yang terdeteksi dari seluruh sampel ({skipped} ditolak: wajah kosong/terpotong/terlalu kecil)",
         )
 
+    # Simpan bersih: seluruh template sesi ini menggantikan data lama (tanpa rata-rata timpang).
+    fe.set_student_embeddings(db, student_id, valid_embs)
     fe.save_db(db)  # Tulis dict `db` terbaru ke `embeddings_yunet.npz`
     return {
         "student_id": student_id,
