@@ -5,7 +5,6 @@ import {
   ClipboardCheck,
   Users,
   Armchair,
-  Cpu,
   BarChart3,
   Settings,
   Boxes,
@@ -16,7 +15,6 @@ const MENU = [
   { label: "Attendance", icon: ClipboardCheck, href: "/attendance" },
   { label: "Students", icon: Users, href: "/students" },
   { label: "Classes & Seats", icon: Armchair, href: "/classes-seats" },
-  { label: "Device Monitoring", icon: Cpu, href: "#" },
   { label: "Reports", icon: BarChart3, href: "/reports" },
   { label: "Settings", icon: Settings, href: "/settings", badge: "ADMIN" },
 ];
