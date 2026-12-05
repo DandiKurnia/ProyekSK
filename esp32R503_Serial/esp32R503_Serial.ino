@@ -18,8 +18,8 @@
 // Alamat umum 0x27; ganti LCD_ADDR 0x3F bila LCD hanya backlight tanpa teks.
 //
 // KY-026 (sensor api inframerah): VCC=3.3V (WAJIB 3.3V, jangan 5V), GND=GND,
-//   DO=GPIO13 (INPUT_PULLUP, aktif LOW = api terdeteksi), AO=GPIO34 (ADC1, input-only).
-//   Kepekaan diatur potensio modul.
+//   DO=GPIO13 (INPUT_PULLDOWN, aktif HIGH = api terdeteksi), AO=GPIO34 (ADC1, input-only).
+//   Kepekaan diatur potensio modul; varian modul aktif-LOW: ubah FLAME_DO_ACTIVE_LOW true.
 //
 // Buzzer pasif 3-pin ber-transistor (VCC / I/O-SIG / GND):
 //   VCC  = 3.3V (aman untuk GPIO25, baik transistor NPN maupun PNP)
@@ -56,10 +56,11 @@
 #define I2C_SCL_PIN 22             // GPIO22 -> SCL (jalur clock I2C), VCC LCD ke 5V, GND ke GND
 
 // ---------- Sensor Api KY-026 ----------
-// DO=GPIO13 (digital, aktif LOW), AO=GPIO34 (ADC1, hanya-input). Tidak butuh library.
+// DO=GPIO13 (digital, polaritas ikut FLAME_DO_ACTIVE_LOW), AO=GPIO34 (ADC1, hanya-input). Tidak butuh library.
 // GPIO34 sengaja dipakai: pin itu tidak dipakai UART2/SPI/I2C dan hanya bisa jadi input.
-#define FLAME_DO_PIN  13           // GPIO13 -> DO KY-026 (LOW = api terdeteksi)
-#define FLAME_AO_PIN  34           // GPIO34 -> AO KY-026 (0..4095, makin dekat api makin ekstrem)
+#define FLAME_DO_ACTIVE_LOW false  // false = modul aktif HIGH (api -> DO HIGH, AO turun kecil); true = varian aktif LOW (api -> DO LOW)
+#define FLAME_DO_PIN  13           // GPIO13 -> DO KY-026 (api bila DO == pola aktif di atas)
+#define FLAME_AO_PIN  34           // GPIO34 -> AO KY-026 (0..4095; ada api -> turun kecil, aman -> tinggi)
 #define FLAME_REPORT_MS 10000UL    // Heartbeat status tiap 10 dtk walau tidak berubah
 #define FLAME_SAMPLE_MS 50UL       // Jarak antar sampel DO (dasar waktu debounce, bukan delay loop)
 #define FLAME_DEBOUNCE 3           // Perlu 3 sampel sama berturut-turut (~150 ms) agar status berubah
@@ -189,7 +190,7 @@ void bacaApi() {
   uint32_t sekarang = millis();
   if (sekarang - flameSampelTerakhir >= FLAME_SAMPLE_MS) { // Sudah waktunya sampel baru
     flameSampelTerakhir = sekarang;
-    bool mentah = digitalRead(FLAME_DO_PIN) == LOW;        // DO aktif LOW: LOW = api terdeteksi
+    bool mentah = FLAME_DO_ACTIVE_LOW ? (digitalRead(FLAME_DO_PIN) == LOW) : (digitalRead(FLAME_DO_PIN) == HIGH); // Pola aktif ikut konfigurasi
     if (mentah == flameMentah) {                           // Sampel sama dengan sebelumnya
       if (flameHitung < FLAME_DEBOUNCE) flameHitung++;     // Naikkan kepercayaan, berhenti di batas
     } else {                                               // Arah berubah: hitung ulang dari sampel berikut
@@ -546,7 +547,7 @@ void setup() {                                    // Dijalankan sekali saat boot
   lcd.backlight();                                // Nyalakan lampu latar LCD
   lcdTulis("Smart Classroom", "Mulai...");        // Tampilkan status boot di LCD
 
-  pinMode(FLAME_DO_PIN, INPUT_PULLUP);                // KY-026 DO: input dengan pull-up internal (modul sudah punya pull-up sendiri)
+  pinMode(FLAME_DO_PIN, FLAME_DO_ACTIVE_LOW ? INPUT_PULLUP : INPUT_PULLDOWN); // Aktif-HIGH -> PULLDOWN: DO lepas = LOW = aman (tanpa false alarm)
   analogSetAttenuation(ADC_11db);                     // Rentang ADC 0..~3.3V agar AO KY-026 tidak jenuh di 1.1V
   flameSampelTerakhir = millis() - FLAME_SAMPLE_MS;   // Sampel pertama langsung di loop berikutnya
 

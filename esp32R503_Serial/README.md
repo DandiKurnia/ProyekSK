@@ -18,21 +18,21 @@ Firmware ini **tidak** membuka Wi-Fi dan **tidak** menyentuh database. Ia hanya 
 |---|---|---|
 | 1–41 | Header komentar | Daftar lengkap perintah masuk & event keluar (kontrak protokol) + wiring KY-026/buzzer |
 | 43–57 | Include & versi | `Adafruit_Fingerprint`, `MFRC522`, `LiquidCrystal_I2C`; `FW_VERSION "1.5"`; alamat & pin I2C |
-| 58–72 | Sensor api KY-026 | DO 13 / AO 34, sampel 50 ms (`FLAME_SAMPLE_MS`), debounce 3 sampel (~150 ms), `FLAME 0/1 adc` + heartbeat 10 dtk |
-| 74–96 | Buzzer pasif 3-pin | SIG 25, `BUZZER_ACTIVE_LOW`, PWM LEDC core 3.x, level diam eksplisit, hold sirine 3 dtk (`BUZZER_HOLD_MS`) |
-| 98–134 | LCD helper | `lcdTulis()` (satu-satunya penulis LCD; peringatan api selalu menang, teks normal disimpan, tulis identik di-skip), `lcdSiap()` |
-| 136–160 | Pin & objek | UART2 16/17, wakeup 4, SPI RC522 5/27, state jendela kartu |
-| 162–168 | LED helper | `ledBiru` siaga, `ledHijau` sukses, `ledMerah` gagal, `ledMati` |
-| 170–182 | Utilitas serial | `kirim()` + `Serial.flush()`, `kirimKode()` |
-| 184–222 | `bacaApi()` | Sampel DO tiap 50 ms, debounce 3 sampel, lapor `FLAME` saat berubah + heartbeat; set/lepas masa hold |
-| 224–294 | Buzzer + jeda | `buzzerDiam()` / `buzzerNadaSet()` (LEDC 10-bit + cek `ledcAttach`) / `buzzerTick()` (sirine 2600/1800 Hz, flag `buzzerHoldAktif`) + `jedaAktif()` |
-| 296–317 | Baca jari | `tungguJari()` (timeout 15 dtk), `tungguJariAngkat()` — keduanya tetap layani api/buzzer |
-| 319–366 | `enrollFinger()` | 2 kali tempel → `createModel()` → `storeModel(id)` |
-| 368–401 | `verifikasi()` | 1:N `fingerSearch()` → `MATCH id conf` (+ beep 120 ms penuh) / `NOMATCH` |
-| 403–436 | `cekKartu()` | Non-blocking RC522, debounce 2 dtk, `CARD_OK` / `CARD` |
-| 438–534 | `prosesPerintah()` | Parser perintah baris dari laptop |
-| 536–582 | `setup()` | Buzzer diam dulu, Serial, UART2, LCD, KY-026, `BOOT`, `verifyPassword()`, RC522, `READY` |
-| 584–621 | `loop()` | Prioritas: perintah → timeout kartu → cek kartu → `bacaApi()` → `buzzerTick()` → verifikasi jari |
+| 58–73 | Sensor api KY-026 | DO 13 / AO 34, `FLAME_DO_ACTIVE_LOW` (default `false` = aktif HIGH), sampel 50 ms (`FLAME_SAMPLE_MS`), debounce 3 sampel (~150 ms), `FLAME 0/1 adc` + heartbeat 10 dtk |
+| 75–97 | Buzzer pasif 3-pin | SIG 25, `BUZZER_ACTIVE_LOW`, PWM LEDC core 3.x, level diam eksplisit, hold sirine 3 dtk (`BUZZER_HOLD_MS`) |
+| 99–135 | LCD helper | `lcdTulis()` (satu-satunya penulis LCD; peringatan api selalu menang, teks normal disimpan, tulis identik di-skip), `lcdSiap()` |
+| 137–161 | Pin & objek | UART2 16/17, wakeup 4, SPI RC522 5/27, state jendela kartu |
+| 163–169 | LED helper | `ledBiru` siaga, `ledHijau` sukses, `ledMerah` gagal, `ledMati` |
+| 171–183 | Utilitas serial | `kirim()` + `Serial.flush()`, `kirimKode()` |
+| 185–223 | `bacaApi()` | Sampel DO tiap 50 ms dengan polaritas `FLAME_DO_ACTIVE_LOW`, debounce 3 sampel, lapor `FLAME` saat berubah + heartbeat; set/lepas masa hold |
+| 225–295 | Buzzer + jeda | `buzzerDiam()` / `buzzerNadaSet()` (LEDC 10-bit + cek `ledcAttach`) / `buzzerTick()` (sirine 2600/1800 Hz, flag `buzzerHoldAktif`) + `jedaAktif()` |
+| 297–318 | Baca jari | `tungguJari()` (timeout 15 dtk), `tungguJariAngkat()` — keduanya tetap layani api/buzzer |
+| 320–367 | `enrollFinger()` | 2 kali tempel → `createModel()` → `storeModel(id)` |
+| 369–402 | `verifikasi()` | 1:N `fingerSearch()` → `MATCH id conf` (+ beep 120 ms penuh) / `NOMATCH` |
+| 404–437 | `cekKartu()` | Non-blocking RC522, debounce 2 dtk, `CARD_OK` / `CARD` |
+| 439–535 | `prosesPerintah()` | Parser perintah baris dari laptop |
+| 537–583 | `setup()` | Buzzer diam dulu, Serial, UART2, LCD, KY-026 (`INPUT_PULLUP`/`INPUT_PULLDOWN` sesuai polaritas), `BOOT`, `verifyPassword()`, RC522, `READY` |
+| 585–622 | `loop()` | Prioritas: perintah → timeout kartu → cek kartu → `bacaApi()` → `buzzerTick()` → verifikasi jari |
 
 > Peta lengkap kedua rantai firmware → database: [gerbang-ino-database.md](../ObsidianAllProgramSK/docs/gerbang-ino-database.md). Sisi Python yang memegang port COM: [python.md](python.md). Rantai penuh & sisi Next.js: [code-komunikasi-r503.md](../ObsidianAllProgramSK/docs/code-komunikasi-r503.md), [code-attendance-routes.md](../ObsidianAllProgramSK/docs/code-attendance-routes.md).
 
@@ -47,7 +47,7 @@ Firmware ini **tidak** membuka Wi-Fi dan **tidak** menyentuh database. Ia hanya 
 | RC522 RST | 27 | SPI |
 | RC522 SCK/MISO/MOSI | 18 / 19 / 23 | default SPI ESP32 |
 | LCD SDA / SCL | 21 / 22 | I2C, alamat `0x27` (`0x3F` bila hanya backlight) |
-| KY-026 DO / AO | 13 / 34 | DO = aktif LOW (`INPUT_PULLUP`), AO = ADC1 (atenuasi 11 dB). **VCC wajib 3.3V** |
+| KY-026 DO / AO | 13 / 34 | DO default aktif HIGH (`INPUT_PULLDOWN`, DO lepas = aman); modul aktif LOW → set `FLAME_DO_ACTIVE_LOW true` (pin jadi `INPUT_PULLUP`). AO = ADC1 (atenuasi 11 dB). **VCC wajib 3.3V** |
 | Buzzer SIG/I/O | 25 | Modul pasif 3-pin (VCC=3.3V, GND, SIG). Nada = PWM LEDC core 3.x; diam = `LOW` (`BUZZER_ACTIVE_LOW=false`); PNP panas/berdengung → ubah `true` |
 
 Library: `Adafruit_Fingerprint`, `MFRC522`, `LiquidCrystal I2C` (Frank de Brabander).
@@ -60,7 +60,7 @@ Pin 16/17 sengaja dipakai UART2 agar tidak bertabrakan dengan SPI (18/19/23) mau
 
 Baud **115200**, satu baris = satu pesan, dipisah `\n`.
 
-### Perintah laptop → ESP32 (parser `:435–531`)
+### Perintah laptop → ESP32 (parser `:439–535`)
 
 | Perintah | Balasan | Arti |
 |---|---|---|
@@ -90,15 +90,15 @@ Perintah tak dikenal → `ERR_UNKNOWN <perintah>`. ID di luar 1..200 langsung `E
 | `CARD_OK <UID>` | Kartu ditempel **di dalam** jendela `CARD` → hasil pendaftaran |
 | `CARD_TIMEOUT` | 15 dtk habis tanpa kartu |
 | `PLACE <id>` / `REMOVE` | Instruksi UI saat enroll sampel 1/2 |
-| `FLAME <0\|1> <adc>` | Status api KY-026 berubah (1 = api terdeteksi; ADC dari AO untuk diagnosa); diulang tiap ~10 dtk sebagai heartbeat |
+| `FLAME <0\|1> <adc>` | Status api KY-026 berubah (1 = api terdeteksi; ADC dari AO untuk diagnosa; ada api → AO turun kecil, aman → AO tinggi); diulang tiap ~10 dtk sebagai heartbeat |
 
-UID diformat `AA:BB:CC:DD` huruf besar. Kartu yang sama tidak dikirim ulang dalam 2 dtk (`:424`) supaya kartu yang menempel lama tidak membanjiri serial.
+UID diformat `AA:BB:CC:DD` huruf besar. Kartu yang sama tidak dikirim ulang dalam 2 dtk (`:425`) supaya kartu yang menempel lama tidak membanjiri serial.
 
 ---
 
 ## 4. Alur Kerja
 
-### Enroll (`enrollFinger`, `:319–366`)
+### Enroll (`enrollFinger`, `:320–367`)
 
 1. `PLACE <id>` → user tempel jari → `image2Tz(1)` (CharBuffer1).
 2. `REMOVE` → user angkat jari → `tungguJariAngkat()`.
@@ -108,7 +108,7 @@ UID diformat `AA:BB:CC:DD` huruf besar. Kartu yang sama tidak dikirim ulang dala
 
 Setiap kegagalan mengirim `ENROLL_FAIL <id> <kode>` dan mengedipkan LED merah 3× — kode adalah `uint8_t` dari library Adafruit (mis. `2` = tidak ada jari, `6` = gambar buram).
 
-### Verifikasi (`verifikasi`, `:368–401`)
+### Verifikasi (`verifikasi`, `:369–402`)
 
 Dipanggil tiap `loop()` dan **non-blocking**: keluar seketika bila tidak ada jari.
 
@@ -119,14 +119,14 @@ Dipanggil tiap `loop()` dan **non-blocking**: keluar seketika bila tidak ada jar
 
 Firmware **tidak tahu** jari itu milik siswa mana. Pemetaan slot → siswa dan aturan "hanya hitung kalau sesi 2FA aktif" ada di laptop (§6).
 
-### Kartu RFID (`cekKartu`, `:403–436`)
+### Kartu RFID (`cekKartu`, `:404–437`)
 
 - `PICC_IsNewCardPresent()` + `PICC_ReadCardSerial()` tiap loop; `PICC_HaltA()` setelah baca supaya pembacaan berikutnya segar.
 - Jendela `CARD` terbuka → kartu pertama mengisi jendela (`CARD_OK`), jendela langsung ditutup.
 - Jendela tertutup → event `CARD <UID>` diteruskan; laptop yang memutuskan apakah UID itu milik siswa di sesi aktif.
-- Hitung mundur sisa detik ditampilkan di LCD hanya saat angkanya berubah (`:601`); saat api aktif, tulis ulang teks yang sama di-skip sehingga layar tidak berkedip.
+- Hitung mundur sisa detik ditampilkan di LCD hanya saat angkanya berubah (`:602`); saat api aktif, tulis ulang teks yang sama di-skip sehingga layar tidak berkedip.
 
-### Loop (`:584–621`)
+### Loop (`:585–622`)
 
 Urutan prioritas tiap iterasi (jeda 50 ms):
 
@@ -140,12 +140,12 @@ Urutan prioritas tiap iterasi (jeda 50 ms):
 
 ---
 
-## 5. `setup()` (`:536–582`)
+## 5. `setup()` (`:537–583`)
 
 1. Buzzer dipaksa diam dulu (`buzzerDiam()`: `ledcWriteTone(0)` + `ledcDetach` bila kanal terpasang, lalu pin `OUTPUT` pada level `LOW`/`HIGH` sesuai `BUZZER_ACTIVE_LOW`) agar tidak ada arus DC bocor saat boot.
 2. `Serial.begin(115200)`, `pinMode(WAKEUP_PIN, INPUT)`, `fpSerial.begin(57600, SERIAL_8N1, 16, 17)`.
 3. `Wire.begin(21, 22)` + `lcd.init()` + `lcd.backlight()`, tampilkan `"Smart Classroom / Mulai..."`.
-4. KY-026: `DO=INPUT_PULLUP`, `analogSetAttenuation(ADC_11db)` untuk AO, `flameSampelTerakhir = millis() - FLAME_SAMPLE_MS`, lalu `delay(300)` menunggu tegangan sensor stabil.
+4. KY-026: `DO` = `INPUT_PULLDOWN` (modul aktif HIGH) atau `INPUT_PULLUP` (bila `FLAME_DO_ACTIVE_LOW true`), `analogSetAttenuation(ADC_11db)` untuk AO, `flameSampelTerakhir = millis() - FLAME_SAMPLE_MS`, lalu `delay(300)` menunggu tegangan sensor stabil.
 5. `kirim("BOOT 1.5")` — baru setelah sensor api siap.
 6. `finger.begin(57600)` + `delay(100)` + `verifyPassword()`:
    - gagal → `SENSOR_FAIL 0`, LCD "Sensor R503 / Tidak terdeteksi", `return` (sengaja **tidak** `while(1)`) agar board tetap bisa didiagnosis lewat Serial Monitor;
@@ -211,7 +211,7 @@ Aturan pembagian tugas yang dijaga kode ini:
 | LCD hanya backlight | Alamat I2C salah → ganti `LCD_ADDR` ke `0x3F` |
 | `ENROLL_FAIL <id> kode` berulang | Kode `2` = jari tidak terdeteksi; `6` = gambar buram; kode lain = slot terpakai/penuh |
 | Buzzer panas / dengung tipis saat diam | Modul 3-pin ber-transistor PNP (aktif-LOW) → ubah `BUZZER_ACTIVE_LOW` jadi `true` |
-| `FLAME 1` terus-menerus / tidak pernah | Atur potensio modul KY-026; pastikan VCC 3.3V (bukan 5V), DO di GPIO13 dengan `INPUT_PULLUP` |
+| `FLAME 1` terus-menerus / tidak pernah | Atur potensio modul KY-026; pastikan VCC 3.3V (bukan 5V), DO di GPIO13. Modul aktif HIGH → `FLAME_DO_ACTIVE_LOW false`; modul aktif LOW → `true` |
 | `NOMATCH` padahal sudah enroll | Jari basah/kering, tempelan miring, atau slot berbeda jari |
 | Face-service `connected: false` | Port COM dipegang Serial Monitor / Arduino IDE, kabel USB bukan data-only |
 | `MATCH` datang tapi absensi tidak tercatat | Tidak ada sesi aktif (`ignored_matches` naik) — buka sesi lewat scan wajah dulu |
