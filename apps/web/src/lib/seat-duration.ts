@@ -52,6 +52,7 @@ export function computeSeatDailySummary(params: {
   updatedAt: string | null;
   stale: boolean;
   nowMs: number;
+  windowStartMs?: number;
   maxAwaySeconds?: number;
   minOccupancyPct?: number;
 }): SeatDailySummary {
@@ -61,45 +62,59 @@ export function computeSeatDailySummary(params: {
     updatedAt,
     stale,
     nowMs,
+    windowStartMs,
     maxAwaySeconds = DEFAULT_MAX_AWAY_SECONDS,
     minOccupancyPct = DEFAULT_MIN_OCCUPANCY_PCT,
   } = params;
 
   const dayStartMs = startOfDayJakartaMs(nowMs);
+  const effectiveStartMs =
+    windowStartMs !== undefined && Number.isFinite(windowStartMs)
+      ? Math.min(nowMs, Math.max(dayStartMs, windowStartMs))
+      : dayStartMs;
 
-  // Timestamp masa depan (> nowMs) dibuang agar durasi tidak melewati nowMs.
+  // Timestamp di luar [effectiveStartMs, nowMs] dibuang agar reset ringkasan
+  // (dan masa depan) tidak memengaruhi durasi.
   const timeline = events
     .map((e) => ({
       status: e.new_status,
       old: e.old_status,
       t: Date.parse(e.created_at),
     }))
-    .filter((e) => Number.isFinite(e.t) && e.t <= nowMs)
+    .filter(
+      (e) =>
+        Number.isFinite(e.t) && e.t >= effectiveStartMs && e.t <= nowMs
+    )
     .sort((a, b) => a.t - b.t);
 
   const first = timeline[0];
   const firstOccupiedIdx = timeline.findIndex((e) => e.status === "occupied");
 
   // Titik mulai segmen:
-  // - event pertama ber-old_status "occupied": kursi sudah terisi sebelum 00:00
-  //   WIB -> hitung penuh dari awal hari;
+  // - event pertama ber-old_status "occupied": kursi sudah terisi sebelum
+  //   effectiveStartMs (awal hari / waktu reset) -> hitung dari titik itu;
   // - ada event occupied: mulai dari event itu;
-  // - hanya heartbeat (tanpa event) tapi status sekarang occupied: updatedAt
-  //   di-clamp ke [awal hari, nowMs] (updatedAt bisa heartbeat 20 dtk, jadi
-  //   hitungan ini batas bawah aman, bukan waktu duduk sebenarnya).
+  // - hanya heartbeat (tanpa event) tapi status sekarang occupied: jika reset
+  //   aktif, mulai bersih dari waktu reset; selain itu updatedAt di-clamp ke
+  //   [awal hari, nowMs] (updatedAt bisa heartbeat 20 dtk, jadi hitungan ini
+  //   batas bawah aman, bukan waktu duduk sebenarnya).
   let startMs: number;
   let firstOccupiedAt: string;
   if (first?.old === "occupied") {
-    startMs = dayStartMs;
-    firstOccupiedAt = startOfDayJakartaIso(nowMs);
+    startMs = effectiveStartMs;
+    firstOccupiedAt = new Date(effectiveStartMs).toISOString();
   } else if (firstOccupiedIdx >= 0) {
     startMs = timeline[firstOccupiedIdx].t;
     firstOccupiedAt = new Date(startMs).toISOString();
   } else if (currentStatus === "occupied") {
-    const upd = updatedAt ? Date.parse(updatedAt) : NaN;
-    startMs = Number.isFinite(upd)
-      ? Math.min(nowMs, Math.max(dayStartMs, upd))
-      : dayStartMs;
+    if (effectiveStartMs > dayStartMs) {
+      startMs = effectiveStartMs;
+    } else {
+      const upd = updatedAt ? Date.parse(updatedAt) : NaN;
+      startMs = Number.isFinite(upd)
+        ? Math.min(nowMs, Math.max(dayStartMs, upd))
+        : dayStartMs;
+    }
     firstOccupiedAt = new Date(startMs).toISOString();
   } else {
     return {

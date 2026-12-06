@@ -4,7 +4,7 @@ import {
   DEFAULT_MAX_AWAY_SECONDS,
   DEFAULT_MIN_OCCUPANCY_PCT,
   computeSeatDailySummary,
-  startOfDayJakartaIso,
+  startOfDayJakartaMs,
 } from "@/lib/seat-duration";
 
 export const dynamic = "force-dynamic";
@@ -42,6 +42,7 @@ export async function GET(request: Request) {
         "device_offline_seconds",
         "seat_max_away_seconds",
         "seat_min_occupancy_pct",
+        "seat_summary_reset_at",
       ]);
     const cfgMap = new Map(
       (cfg.data ?? []).map((r) => [r.key as string, r.value as unknown])
@@ -60,6 +61,13 @@ export async function GET(request: Request) {
         ? occRaw
         : DEFAULT_MIN_OCCUPANCY_PCT;
     const now = Date.now();
+    const dayStartMs = startOfDayJakartaMs(now);
+    const resetRaw = cfgMap.get("seat_summary_reset_at");
+    const resetMs = typeof resetRaw === "string" ? Date.parse(resetRaw) : NaN;
+    const windowStartMs =
+      Number.isFinite(resetMs) && resetMs > dayStartMs && resetMs <= now
+        ? resetMs
+        : dayStartMs;
 
     // Detail perangkat pelapor (tanpa menebak nama FK — 1 query tambahan).
     const deviceIds = [
@@ -98,7 +106,7 @@ export async function GET(request: Request) {
 
     // Riwayat hari ini (WIB) untuk akumulasi durasi duduk vs kosong/izin.
     // Tabel belum dibuat (supabase/2026-11-16_seat_events.sql) -> events = [].
-    const dayStartIso = startOfDayJakartaIso(now);
+    const windowStartIso = new Date(windowStartMs).toISOString();
     const seatIds = ((data ?? []) as unknown as SeatRow[]).map((s) => s.seat_id);
     const eventsBySeat = new Map<
       string,
@@ -115,7 +123,7 @@ export async function GET(request: Request) {
           .from("seat_events")
           .select("seat_id, old_status, new_status, created_at")
           .in("seat_id", seatIds)
-          .gte("created_at", dayStartIso)
+          .gte("created_at", windowStartIso)
           .order("created_at", { ascending: true })
           .range(from, from + PAGE - 1);
         if (ev.error) {
@@ -166,6 +174,7 @@ export async function GET(request: Request) {
           updatedAt,
           stale,
           nowMs: now,
+          windowStartMs,
           maxAwaySeconds,
           minOccupancyPct,
         }),

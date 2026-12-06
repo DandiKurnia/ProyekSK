@@ -85,6 +85,16 @@ function validate(
       if (typeof value === "string" && value.length > 0 && value.length <= 64)
         return { ok: true, value };
       return { ok: false, error: "timezone tidak valid" };
+    case "seat_summary_reset_at":
+      if (typeof value === "string" && value.trim().length > 0) {
+        const ms = Date.parse(value);
+        if (Number.isFinite(ms))
+          return { ok: true, value: new Date(value).toISOString() };
+      }
+      return {
+        ok: false,
+        error: "seat_summary_reset_at harus timestamp ISO valid",
+      };
     default:
       return { ok: false, error: `key tidak dikenal: ${key}` };
   }
@@ -99,6 +109,7 @@ export async function GET() {
     return NextResponse.json({
       seat_max_away_seconds: DEFAULT_MAX_AWAY_SECONDS,
       seat_min_occupancy_pct: DEFAULT_MIN_OCCUPANCY_PCT,
+      seat_summary_reset_at: null,
       ...Object.fromEntries((data ?? []).map((r) => [r.key, r.value])),
     });
   } catch (err: unknown) {

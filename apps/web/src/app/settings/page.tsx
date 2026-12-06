@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Save, ShieldAlert, CheckCircle2 } from "lucide-react";
+import { Save, ShieldAlert, CheckCircle2, RotateCcw } from "lucide-react";
 import { Sidebar } from "@/components/Sidebar";
 import { Topbar } from "@/components/Topbar";
 
@@ -116,6 +116,11 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string[] | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetNotice, setResetNotice] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -173,6 +178,42 @@ export default function SettingsPage() {
     }
   };
 
+  const resetSeatSummary = async () => {
+    setResetting(true);
+    setResetNotice(null);
+    const pendingDraft = draft;
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          key: "seat_summary_reset_at",
+          value: new Date().toISOString(),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      await load();
+      // Pertahankan edit lain yang belum disimpan; hanya key reset yang segar.
+      setDraft((d) => ({
+        ...d,
+        ...pendingDraft,
+        seat_summary_reset_at: d.seat_summary_reset_at,
+      }));
+      setResetNotice({
+        ok: true,
+        text: "Status izin kursi berhasil direset. Hitungan dimulai dari sekarang.",
+      });
+    } catch (e) {
+      setResetNotice({
+        ok: false,
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const windowVal = (k: "start" | "end") =>
     ((draft["attendance_window"] ?? {}) as Record<string, string>)[k] ?? "";
 
@@ -180,6 +221,19 @@ export default function SettingsPage() {
     const cur = (draft["attendance_window"] ?? {}) as Record<string, string>;
     setField("attendance_window", { start: cur.start ?? "", end: cur.end ?? "", [k]: v });
   };
+
+  const resetAtRaw = cfg?.seat_summary_reset_at;
+  const resetAtLabel =
+    typeof resetAtRaw === "string" && Number.isFinite(Date.parse(resetAtRaw))
+      ? new Date(resetAtRaw).toLocaleString("id-ID", {
+          timeZone: "Asia/Jakarta",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        }) + " WIB"
+      : null;
 
   return (
     <div className="flex min-h-screen bg-[#F6F8FA]">
@@ -285,6 +339,42 @@ export default function SettingsPage() {
             </section>
           ))}
 
+          <section className="bg-aici-surface rounded-2xl border border-aici-border/60 shadow-sm p-5">
+            <h2 className="text-sm font-bold text-aici-dark">
+              Reset Status Izin Kursi (Mode Uji Coba)
+            </h2>
+            <p className="text-[11px] text-aici-muted mt-0.5 mb-3">
+              Mereset hitungan durasi duduk, durasi izin, dan status
+              &apos;Melebihi Batas Izin&apos; mulai dari saat ini (riwayat
+              historis di database tetap aman).
+            </p>
+            <p className="text-xs text-aici-muted mb-3">
+              Reset terakhir:{" "}
+              <span className="font-medium text-aici-dark">
+                {resetAtLabel ?? "belum pernah"}
+              </span>
+            </p>
+            {resetNotice && (
+              <div
+                className={`mb-3 rounded-xl border px-4 py-2.5 text-xs font-medium ${
+                  resetNotice.ok
+                    ? "border-aici-success bg-aici-success-bg text-aici-dark"
+                    : "border-aici-error bg-aici-error-bg text-aici-dark"
+                }`}
+              >
+                {resetNotice.ok ? "Berhasil: " : "Gagal: "}
+                {resetNotice.text}
+              </div>
+            )}
+            <button
+              onClick={resetSeatSummary}
+              disabled={resetting || loading}
+              className="flex items-center gap-2 bg-aici-dark text-white rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {resetting ? "Mereset…" : "Reset Status Izin Kursi"}
+            </button>
+          </section>
           <section className="bg-aici-surface rounded-2xl border border-aici-border/60 shadow-sm p-5">
             <h2 className="text-sm font-bold text-aici-dark">Belum tersedia</h2>
             <p className="text-[11px] text-aici-muted mt-0.5 mb-3">
