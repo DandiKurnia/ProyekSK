@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { supabaseServer } from "@/lib/supabase-server";
+import {
+  DEFAULT_MAX_AWAY_SECONDS,
+  DEFAULT_MIN_OCCUPANCY_PCT,
+  computeSeatDailySummary,
+  startOfDayJakartaIso,
+} from "@/lib/seat-duration";
 
 export const dynamic = "force-dynamic";
 
@@ -28,14 +34,31 @@ export async function GET(request: Request) {
       : await seatQuery.order("seat_id");
     if (error) throw error;
 
-    // Ambang stale = app_config.device_offline_seconds (default 60).
+    // Ambang dari app_config: offline perangkat, toleransi izin, okupansi min.
     const cfg = await supabaseServer
       .from("app_config")
-      .select("value")
-      .eq("key", "device_offline_seconds")
-      .maybeSingle();
+      .select("key, value")
+      .in("key", [
+        "device_offline_seconds",
+        "seat_max_away_seconds",
+        "seat_min_occupancy_pct",
+      ]);
+    const cfgMap = new Map(
+      (cfg.data ?? []).map((r) => [r.key as string, r.value as unknown])
+    );
+    const offlineRaw = Number(cfgMap.get("device_offline_seconds"));
     const offlineSec =
-      typeof cfg.data?.value === "number" ? cfg.data.value : 60;
+      Number.isInteger(offlineRaw) && offlineRaw > 0 ? offlineRaw : 60;
+    const awayRaw = Number(cfgMap.get("seat_max_away_seconds"));
+    const maxAwaySeconds =
+      Number.isInteger(awayRaw) && awayRaw >= 1 && awayRaw <= 86400
+        ? awayRaw
+        : DEFAULT_MAX_AWAY_SECONDS;
+    const occRaw = Number(cfgMap.get("seat_min_occupancy_pct"));
+    const minOccupancyPct =
+      Number.isFinite(occRaw) && occRaw >= 1 && occRaw <= 100
+        ? occRaw
+        : DEFAULT_MIN_OCCUPANCY_PCT;
     const now = Date.now();
 
     // Detail perangkat pelapor (tanpa menebak nama FK — 1 query tambahan).
@@ -73,11 +96,57 @@ export async function GET(request: Request) {
         | null;
     };
 
+    // Riwayat hari ini (WIB) untuk akumulasi durasi duduk vs kosong/izin.
+    // Tabel belum dibuat (supabase/2026-11-16_seat_events.sql) -> events = [].
+    const dayStartIso = startOfDayJakartaIso(now);
+    const seatIds = ((data ?? []) as unknown as SeatRow[]).map((s) => s.seat_id);
+    const eventsBySeat = new Map<
+      string,
+      Array<{ old_status: string | null; new_status: string; created_at: string }>
+    >();
+    if (seatIds.length) {
+      // PostgREST memotong hasil di 1000 baris: ambil per halaman agar tidak
+      // ada event yang hilang diam-diam (batas aman 5 halaman / 5000 baris).
+      const PAGE = 1000;
+      const MAX_PAGES = 5;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const from = page * PAGE;
+        const ev = await supabaseServer
+          .from("seat_events")
+          .select("seat_id, old_status, new_status, created_at")
+          .in("seat_id", seatIds)
+          .gte("created_at", dayStartIso)
+          .order("created_at", { ascending: true })
+          .range(from, from + PAGE - 1);
+        if (ev.error) {
+          // Tabel belum dibuat: daily tetap dihitung dari seat_status saja.
+          if (ev.error.code === "PGRST205") break;
+          throw ev.error;
+        }
+        const batch = ev.data ?? [];
+        for (const e of batch) {
+          const list = eventsBySeat.get(e.seat_id) ?? [];
+          list.push({
+            old_status: e.old_status,
+            new_status: e.new_status,
+            created_at: e.created_at,
+          });
+          eventsBySeat.set(e.seat_id, list);
+        }
+        if (batch.length < PAGE) break;
+      }
+    }
+
     const seats = ((data ?? []) as unknown as SeatRow[]).map((s) => {
       const st = Array.isArray(s.seat_status)
         ? (s.seat_status[0] ?? null)
         : (s.seat_status ?? null);
       const updatedAt = st?.updated_at ?? null;
+      const status = st?.status ?? "unknown";
+      const stale =
+        updatedAt != null
+          ? now - new Date(updatedAt).getTime() > offlineSec * 1000
+          : true;
       return {
         seat_id: s.seat_id,
         class_id: s.class_id,
@@ -85,15 +154,21 @@ export async function GET(request: Request) {
         row_no: s.row_no,
         col_no: s.col_no,
         is_monitored: s.is_monitored,
-        status: st?.status ?? "unknown",
+        status,
         weight_kg: st?.weight_kg ?? null,
         updated_at: updatedAt,
-        stale:
-          updatedAt != null
-            ? now - new Date(updatedAt).getTime() > offlineSec * 1000
-            : true,
+        stale,
         stale_after_seconds: offlineSec,
         device: s.device_id ? (devMap.get(s.device_id) ?? null) : null,
+        daily: computeSeatDailySummary({
+          events: eventsBySeat.get(s.seat_id) ?? [],
+          currentStatus: status,
+          updatedAt,
+          stale,
+          nowMs: now,
+          maxAwaySeconds,
+          minOccupancyPct,
+        }),
       };
     });
     return NextResponse.json({ seats });

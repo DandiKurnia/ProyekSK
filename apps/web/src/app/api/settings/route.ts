@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { supabaseServer } from "@/lib/supabase-server";
+import {
+  DEFAULT_MAX_AWAY_SECONDS,
+  DEFAULT_MIN_OCCUPANCY_PCT,
+} from "@/lib/seat-duration";
 export const dynamic = "force-dynamic";
 
 // GET /api/settings — seluruh app_config sebagai { key: value }.
@@ -24,6 +28,40 @@ function validate(
       const n = Number(value);
       if (Number.isInteger(n) && n > 0) return { ok: true, value: n };
       return { ok: false, error: `${key} harus bilangan bulat > 0 (detik)` };
+    }
+    case "seat_max_away_seconds": {
+      if (
+        (typeof value !== "number" && typeof value !== "string") ||
+        (typeof value === "string" && value.trim() === "")
+      )
+        return {
+          ok: false,
+          error: `${key} harus bilangan bulat 1–86400 (detik)`,
+        };
+      const n = Number(value);
+      if (Number.isInteger(n) && n >= 1 && n <= 86400)
+        return { ok: true, value: n };
+      return {
+        ok: false,
+        error: `${key} harus bilangan bulat 1–86400 (detik)`,
+      };
+    }
+    case "seat_min_occupancy_pct": {
+      if (
+        (typeof value !== "number" && typeof value !== "string") ||
+        (typeof value === "string" && value.trim() === "")
+      )
+        return {
+          ok: false,
+          error: `${key} harus angka 1–100 (persen)`,
+        };
+      const n = Number(value);
+      if (Number.isFinite(n) && n >= 1 && n <= 100)
+        return { ok: true, value: n };
+      return {
+        ok: false,
+        error: `${key} harus angka 1–100 (persen)`,
+      };
     }
     case "seat_occupied_kg": {
       const n = Number(value);
@@ -58,9 +96,11 @@ export async function GET() {
       .from("app_config")
       .select("key, value");
     if (error) throw error;
-    return NextResponse.json(
-      Object.fromEntries((data ?? []).map((r) => [r.key, r.value]))
-    );
+    return NextResponse.json({
+      seat_max_away_seconds: DEFAULT_MAX_AWAY_SECONDS,
+      seat_min_occupancy_pct: DEFAULT_MIN_OCCUPANCY_PCT,
+      ...Object.fromEntries((data ?? []).map((r) => [r.key, r.value])),
+    });
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },
@@ -83,8 +123,10 @@ export async function POST(request: Request) {
 
     const { data, error } = await supabaseServer
       .from("app_config")
-      .update({ value: v.value })
-      .eq("key", body.key)
+      .upsert(
+        { key: body.key, value: v.value, updated_at: new Date().toISOString() },
+        { onConflict: "key" }
+      )
       .select("key, value")
       .single();
     if (error) throw error;

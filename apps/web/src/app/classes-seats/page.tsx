@@ -5,7 +5,8 @@ import Link from "next/link";
 import { Armchair, RefreshCw, WifiOff, AlertTriangle } from "lucide-react";
 import { Sidebar } from "@/components/Sidebar";
 import { Topbar } from "@/components/Topbar";
-import { supabase } from "@/lib/supabase";
+import { supabaseBrowser } from "@/lib/supabase-browser";
+import type { SeatDailySummary } from "@/lib/seat-duration";
 
 interface DeviceInfo {
   device_id: string;
@@ -27,6 +28,7 @@ interface Seat {
   updated_at: string | null;
   stale: boolean;
   stale_after_seconds: number;
+  daily?: SeatDailySummary;
   device: DeviceInfo | null;
 }
 
@@ -43,6 +45,27 @@ const STATUS_STYLE: Record<string, string> = {
   empty: "bg-aici-periwinkle-subtle text-aici-dark",
   unknown: "bg-aici-error-bg text-aici-error",
 };
+
+const COMPLIANCE_LABEL: Record<SeatDailySummary["compliance"], string> = {
+  present: "Hadir di Kursi",
+  away_ok: "Izin Sementara",
+  away_exceeded: "Melebihi Batas Izin",
+  not_seated: "Belum Duduk",
+};
+
+const COMPLIANCE_STYLE: Record<SeatDailySummary["compliance"], string> = {
+  present: "bg-aici-success-bg text-aici-success",
+  away_ok: "bg-aici-warning-bg text-aici-warning",
+  away_exceeded: "bg-aici-error-bg text-aici-error",
+  not_seated: "bg-aici-border text-aici-muted",
+};
+
+function fmtDur(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}d`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}d`;
+  return `${Math.floor(s / 3600)}j ${Math.floor((s % 3600) / 60)}m`;
+}
 
 function seatWeight(s: Seat): string {
   if (s.weight_kg == null) return "—";
@@ -109,8 +132,10 @@ export default function ClassesSeatsPage() {
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
+  const sb = useMemo(() => supabaseBrowser(), []);
+
   useEffect(() => {
-    const channel = supabase
+    const channel = sb
       .channel("classes-seats")
       .on(
         "postgres_changes",
@@ -131,9 +156,9 @@ export default function ClassesSeatsPage() {
           setRealtimeLive(false);
       });
     return () => {
-      supabase.removeChannel(channel);
+      sb.removeChannel(channel);
     };
-  }, [load, loadEvents]);
+  }, [sb, load, loadEvents]);
 
   // ponytail: poll 15 dtk sampai publikasi realtime seat_status aktif
   // (supabase/2026-11-16_seat_events.sql). Hapus bila push sudah jalan.
@@ -293,6 +318,29 @@ export default function ClassesSeatsPage() {
                     </p>
                     <p>Update: {fmtTime(s.updated_at)}</p>
                   </div>
+                  {s.daily && (
+                    <div className="mt-2">
+                      <span
+                        className={`text-[10px] font-bold rounded-md px-2 py-0.5 ${COMPLIANCE_STYLE[s.daily.compliance]}`}
+                      >
+                        {COMPLIANCE_LABEL[s.daily.compliance]}
+                        {s.daily.compliance === "away_ok" &&
+                        s.daily.current_away_seconds > 0
+                          ? ` · ${fmtDur(s.daily.current_away_seconds)}`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
+                  {s.daily && (
+                    <p className="mt-1.5 text-[10px] font-mono text-aici-muted">
+                      Duduk {fmtDur(s.daily.occupied_seconds)} · Kosong{" "}
+                      {fmtDur(s.daily.away_seconds)} · Bangun{" "}
+                      {s.daily.leave_count}x
+                      {s.daily.occupancy_pct != null
+                        ? ` · Okupansi ${s.daily.occupancy_pct}%`
+                        : ""}
+                    </p>
+                  )}
                   {s.stale && (
                     <p className="mt-1.5 flex items-center gap-1 text-[10px] font-semibold text-aici-warning">
                       <AlertTriangle className="w-3 h-3" />
@@ -312,6 +360,7 @@ export default function ClassesSeatsPage() {
                 (() => {
                   const s = rows.find((r) => r.seat_id === selected);
                   if (!s) return null;
+                  const daily = s.daily;
                   return (
                     <div>
                       <h2 className="text-sm font-bold font-mono text-aici-dark">
@@ -345,6 +394,55 @@ export default function ClassesSeatsPage() {
                               : ""}
                           </dd>
                         </div>
+                        {daily && (
+                          <>
+                            <div className="flex justify-between">
+                              <dt className="text-aici-muted">Kepatuhan izin</dt>
+                              <dd
+                                className={`font-bold rounded-md px-2 py-0.5 ${COMPLIANCE_STYLE[daily.compliance]}`}
+                              >
+                                {COMPLIANCE_LABEL[daily.compliance]}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-aici-muted">Total duduk</dt>
+                              <dd className="font-mono font-bold text-aici-dark">
+                                {fmtDur(daily.occupied_seconds)}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-aici-muted">
+                                Total kosong/izin
+                              </dt>
+                              <dd className="font-mono font-bold text-aici-dark">
+                                {fmtDur(daily.away_seconds)}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-aici-muted">Bangun</dt>
+                              <dd className="font-mono font-bold text-aici-dark">
+                                {daily.leave_count}x
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-aici-muted">Okupansi</dt>
+                              <dd className="font-mono font-bold text-aici-dark">
+                                {daily.occupancy_pct != null
+                                  ? `${daily.occupancy_pct}%`
+                                  : "—"}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-aici-muted">
+                                Batas toleransi
+                              </dt>
+                              <dd className="font-mono text-aici-muted">
+                                maks izin {fmtDur(daily.max_away_seconds)} · min{" "}
+                                {daily.min_occupancy_pct}%
+                              </dd>
+                            </div>
+                          </>
+                        )}
                       </dl>
 
                       <h3 className="mt-4 text-xs font-bold text-aici-dark">

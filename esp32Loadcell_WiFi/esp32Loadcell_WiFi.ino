@@ -16,7 +16,7 @@
 // ===================== KONFIGURASI =====================
 // Dev: IP LAN laptop, mis. "http://192.168.1.10:3000/api/seats/status".
 // Produksi: host Next.js, mis. "https://xxx.vercel.app/api/seats/status".
-const char *API_URL = "http://192.168.1.6:3000/api/seats/status"; // IP LAN laptop (cek ipconfig sebelum flash)
+const char *API_URL = "http://192.168.1.143:3000/api/seats/status"; // IP LAN laptop (cek ipconfig sebelum flash)
 
 #include "secrets.h" // WIFI_SSID + WIFI_PASS — tidak di-commit, lihat secrets.h.example
 
@@ -48,17 +48,24 @@ const float EMPTY_THRESHOLD_G    = 10.0f; // <= ini -> mulai menghitung kursi ko
 const float RECOVERY_THRESHOLD_G = 15.0f; // >= ini saat menghitung -> batalkan (histeresis)
 
 const unsigned long OCCUPIED_CONFIRM_MS = 1000; // beban harus bertahan 1 dtk sebelum "terisi"
-const unsigned long ABSENCE_DELAY_MS    = 5000; // beban hilang 5 dtk -> "empty" (ABSEN)
+const unsigned long EMPTY_CONFIRM_MS    = 5000UL; // anti-bouncing: beban hilang 5 dtk -> "empty"
 const unsigned long PRINT_INTERVAL_MS   = 500;  // jeda cetak log Serial (2 baris/dtk)
 
 // ===================== STATE =====================
-enum SeatState { WAITING_FOR_LOAD, OCCUPIED, EMPTY_PENDING, ABSENT }; // 4 fase mesin status
+enum SeatState { WAITING_FOR_LOAD, OCCUPIED, EMPTY_PENDING, EMPTY_CONFIRMED }; // 4 fase mesin status
 
 SeatState seatState = WAITING_FOR_LOAD;        // fase awal: belum pernah ada beban sejak boot
 unsigned long occupiedCandidateSince = 0;      // millis() saat beban >= ambang mulai terdeteksi
 unsigned long emptySince = 0;                  // millis() saat beban turun ke <= EMPTY_THRESHOLD_G
 unsigned long lastPrint = 0;                   // millis() cetak log terakhir
 float lastWeightG = 0.0f;                      // berat terakhir yang terbaca (gram)
+
+// Akumulasi durasi (rollover-safe: semua selisih pakai aritmetika unsigned millis()).
+bool everOccupied = false;                     // false = waktu kosong pra-duduk tidak dihitung
+unsigned long stateSince = 0;                  // millis() awal segmen duduk/kosong berjalan
+unsigned long totalOccupiedMs = 0;             // total duduk terakumulasi
+unsigned long totalEmptyMs = 0;                // total kosong/izin terakumulasi
+uint32_t leaveCount = 0;                       // berapa kali bangun (occupied -> empty)
 
 // Status yang belum berhasil dikirim; hanya yang terbaru disimpan.
 bool dirty = true;                             // true = ada status menunggu dikirim
@@ -73,10 +80,16 @@ const char *stateText(SeatState state) {       // Nama fase untuk log Serial
   switch (state) {                             // Pilih teks sesuai fase
     case WAITING_FOR_LOAD: return "MENUNGGU BEBAN PERTAMA"; // belum ada beban sejak boot
     case OCCUPIED:         return "TERISI";                 // ada orang/beban bertahan
-    case EMPTY_PENDING:    return "KOSONG SEMENTARA - TIMER 5 DETIK"; // menunggu 5 dtk
-    case ABSENT:           return "ABSEN - BEBAN HILANG >= 5 DETIK";  // dinyatakan kosong
-    default:               return "STATUS TIDAK DIKETAHUI";           // jaga-jaga
+    case EMPTY_PENDING:    return "KOSONG SEMENTARA - KONFIRMASI 5 DETIK"; // menunggu 5 dtk
+    case EMPTY_CONFIRMED:  return "KOSONG (izin / bangun)";  // dinyatakan kosong
+    default:               return "STATUS TIDAK DIKETAHUI";  // jaga-jaga
   }
+}
+
+void formatDurationMs(unsigned long ms, char *out, size_t len) { // "Xm Ys" / "Ys"
+  const unsigned long totalSec = ms / 1000;  // bulatkan ke detik
+  if (totalSec < 60) snprintf(out, len, "%lus", totalSec); // di bawah 1 menit
+  else snprintf(out, len, "%lum %lus", totalSec / 60, totalSec % 60); // menit + detik
 }
 
 float readWeightGrams() {                      // Baca berat sekarang (gram)
@@ -158,11 +171,16 @@ void flushPending(unsigned long now) {        // Kirim status tertunda dengan ba
 void updateSeatState(float grams, unsigned long now) { // Mesin status 4 fase (histeresis)
   switch (seatState) {                        // cabang sesuai fase sekarang
     case WAITING_FOR_LOAD:                    // belum pernah terisi sejak boot
-    case ABSENT:                              // atau sudah dinyatakan kosong
+    case EMPTY_CONFIRMED:                     // atau sudah dinyatakan kosong
       // Jangan anggap absen hanya karena kursi memang kosong sejak awal.
       if (grams >= OCCUPIED_THRESHOLD_G) {    // beban melewati ambang terisi
         if (occupiedCandidateSince == 0) occupiedCandidateSince = now; // mulai hitung konfirmasi
         if (now - occupiedCandidateSince >= OCCUPIED_CONFIRM_MS) { // beban bertahan 1 dtk
+          if (everOccupied) {                 // duduk lagi setelah kosong terkonfirmasi
+            totalEmptyMs += now - stateSince; // tutup segmen kosong (rollover-safe)
+          }
+          everOccupied = true;                // waktu kosong pra-duduk tidak dihitung
+          stateSince = now;                   // mulai segmen duduk
           seatState = OCCUPIED;               // pindah fase terisi
           occupiedCandidateSince = 0;         // reset kandidat
           emptySince = 0;                     // reset timer kosong
@@ -177,7 +195,7 @@ void updateSeatState(float grams, unsigned long now) { // Mesin status 4 fase (h
     case OCCUPIED:                            // kursi sedang terisi
       // Rentang 10-20 g: pertahankan status (histeresis).
       if (grams <= EMPTY_THRESHOLD_G) {       // beban turun ke bawah ambang kosong
-        emptySince = now;                     // mulai timer 5 dtk
+        emptySince = now;                     // awal segmen kosong sementara
         seatState = EMPTY_PENDING;            // masuk fase kosong sementara
         Serial.println("EVENT: beban turun; mulai hitung 5 detik."); // log transisi
       }
@@ -185,13 +203,16 @@ void updateSeatState(float grams, unsigned long now) { // Mesin status 4 fase (h
 
     case EMPTY_PENDING:                       // menunggu konfirmasi kosong
       if (grams >= RECOVERY_THRESHOLD_G) {    // beban kembali (>= 15 g): batalkan
-        seatState = OCCUPIED;                 // kembali ke terisi
+        seatState = OCCUPIED;                 // duduk berlanjut; stateSince tidak diubah
         emptySince = 0;                       // reset timer kosong
         Serial.println("EVENT: beban kembali; timer dibatalkan."); // log transisi
-      } else if (now - emptySince >= ABSENCE_DELAY_MS) { // 5 dtk tetap rendah
-        seatState = ABSENT;                   // nyatakan kosong
+      } else if (now - emptySince >= EMPTY_CONFIRM_MS) { // 5 dtk tetap rendah
+        totalOccupiedMs += emptySince - stateSince; // duduk berakhir saat beban turun
+        leaveCount++;                         // satu kali bangun/izin
+        stateSince = emptySince;              // mulai segmen kosong dari titik itu
+        seatState = EMPTY_CONFIRMED;          // nyatakan kosong
         emptySince = 0;                       // reset timer
-        Serial.println("EVENT: ABSEN - beban rendah >= 5 detik."); // log transisi
+        Serial.println("EVENT: KOSONG terkonfirmasi (beban rendah >= 5 detik)."); // log transisi
         markDirty("empty", grams);            // kirim status empty
       }
       break;                                  // selesai fase ini
@@ -250,20 +271,35 @@ void loop() {                                 // Berputar terus selama ESP32 hid
   // Heartbeat: status terakhir dikirim ulang agar devices.last_seen_at segar
   // dan Overview tidak menandai perangkat offline.
   if (!dirty && now - lastHeartbeat >= HEARTBEAT_MS) { // 20 dtk tanpa kiriman sukses
-    markDirty(seatState == OCCUPIED ? "occupied" : "empty", lastWeightG); // ulangi status terakhir
+    // EMPTY_PENDING belum "empty" terkonfirmasi: jangan kirim empty lebih dini
+    // agar seat_events tidak mencatat occupied -> empty palsu saat siswa duduk lagi.
+    markDirty(
+        (seatState == OCCUPIED || seatState == EMPTY_PENDING) ? "occupied" : "empty",
+        lastWeightG);                         // ulangi status terakhir
   }
   flushPending(now);                          // kirim bila waktunya (atau masih dalam backoff)
 
   if (now - lastPrint >= PRINT_INTERVAL_MS) { // batasi log Serial tiap 0,5 dtk
     lastPrint = now;                          // catat waktu cetak
+    unsigned long occMs = totalOccupiedMs;    // akumulasi duduk sejak boot
+    unsigned long empMs = totalEmptyMs;       // akumulasi kosong/izin sejak boot
+    if (everOccupied) {                       // segmen berjalan hanya setelah duduk pertama
+      if (seatState == OCCUPIED) occMs += now - stateSince;          // duduk berjalan
+      else if (seatState == EMPTY_PENDING) occMs += emptySince - stateSince; // duduk berakhir saat turun
+      else if (seatState == EMPTY_CONFIRMED) empMs += now - stateSince;      // kosong berjalan
+    }
+    char occBuf[16], empBuf[16];              // buffer teks durasi "Xm Ys"
+    formatDurationMs(occMs, occBuf, sizeof(occBuf));
+    formatDurationMs(empMs, empBuf, sizeof(empBuf));
     Serial.printf("Berat: %.1f g | Status: %s", lastWeightG, stateText(seatState)); // baris utama
     if (seatState == EMPTY_PENDING) {         // sedang menghitung kosong: tampilkan sisa waktu
       const unsigned long elapsed = now - emptySince; // sudah berapa lama kosong
-      const unsigned long remaining =         // sisa waktu sebelum ABSEN
-          elapsed >= ABSENCE_DELAY_MS ? 0 : ABSENCE_DELAY_MS - elapsed; // jangan negatif
+      const unsigned long remaining =         // sisa waktu sebelum kosong terkonfirmasi
+          elapsed >= EMPTY_CONFIRM_MS ? 0 : EMPTY_CONFIRM_MS - elapsed; // jangan negatif
       Serial.printf(" | sisa %.1f dtk", remaining / 1000.0f); // sisipkan sisa detik
     }
-    Serial.println();                         // tutup baris log
+    Serial.printf(" | Duduk: %s | Kosong: %s | Bangun: %lux\n",
+                  occBuf, empBuf, (unsigned long)leaveCount); // akumulasi live
   }
 
   delay(100);                                 // ~10 pembacaan sensor per detik

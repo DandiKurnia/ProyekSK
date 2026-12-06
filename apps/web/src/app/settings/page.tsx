@@ -79,6 +79,20 @@ const GROUPS: { title: string; desc: string; fields: Field[] }[] = [
         step: "0.1",
         hint: "Kilogram minimum agar kursi dianggap terisi.",
       },
+      {
+        key: "seat_max_away_seconds",
+        label: "Batas total izin kursi (detik)",
+        kind: "number",
+        step: "1",
+        hint: "Total detik kosong/izin sebelum kursi ditandai melebihi batas (default 600 = 10 menit; bisa diset 30 dtk untuk demo).",
+      },
+      {
+        key: "seat_min_occupancy_pct",
+        label: "Minimal okupansi duduk (%)",
+        kind: "number",
+        step: "1",
+        hint: "Persentase minimal waktu duduk per hari (1–100%, default 75%).",
+      },
     ],
   },
   {
