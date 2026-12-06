@@ -56,6 +56,7 @@ Vault Obsidian berisi seluruh dokumen kerja proyek: spesifikasi produk (PRD), do
 | [ppt-website-admin-dashboard.md](ppt-website-admin-dashboard.md) | Materi presentasi dashboard admin |
 | [prompt-manual-book-claude.md](prompt-manual-book-claude.md) | Prompt penyusunan manual book |
 | [prompts/prompt-tabel-pengujian-sensor.md](prompts/prompt-tabel-pengujian-sensor.md) | Prompt chat pembuat dokumen Word tabel pengujian semua sensor |
+| [prompts/prompt-flowchart-sistem.md](prompts/prompt-flowchart-sistem.md) | Prompt chat pembuat 5 flowchart sistem keseluruhan untuk Claude |
 | [print/](print/) | Salinan kode untuk dicetak (`face_engine`, `main`, `test_`) |
 | [aturan-kerja.md](aturan-kerja.md) | Aturan wajib: izin commit/push, branch fitur, port & server latar |
 

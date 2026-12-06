@@ -8,32 +8,26 @@
 - Alur baku: kerjakan perubahan → tunjukkan `git status`/`git diff` → **tanya user** → commit+push hanya setelah user setuju.
 - Setelah `git commit`, **JANGAN langsung `git push`**. Biarkan commit tetap lokal; `push` HANYA bila user meminta eksplisit. Commit dan push adalah dua izin yang terpisah — izin commit BUKAN izin push.
 
-## Git Branch: Wajib Branch Baru Sebelum Coding Fitur
+## Git Branch: Ubah Kode Langsung di `develop` (Tanpa Buat Branch Baru)
 
-- SEBELUM mulai menulis kode untuk fitur/tugas baru, **WAJIB checkout ke branch baru** (misal: `feat/<nama-fitur>`, `fix/<nama-bug>`).
-- DILARANG menumpuk fitur baru di branch yang sedang berjalan atau di `main`.
-- Tujuannya agar tim tidak kagok, riwayat kerja terisolasi, dan mudah ganti branch antarfitur kapan saja.
-- Alur: pastikan branch induk bersih → `git checkout -b <tipe>/<nama>` → baru mulai coding.
+- Perubahan kode dikerjakan **langsung di branch `develop`** tanpa membuat branch fitur baru (`feat/*`, `fix/*`, dll.).
+- Pastikan repo aktif di branch `develop` sebelum mulai mengedit kode; **JANGAN** mengedit langsung di `main`.
+- Tetap ikuti aturan izin eksplisit: **DILARANG** `git commit`, `git push`, atau `git merge` ke `main` tanpa perintah eksplisit user.
 
 ## Git Branch: JANGAN gabungkan branch tanpa izin
 
 - DILARANG `git merge`, `git rebase` lintas branch, cherry-pick, atau memasukkan satu branch ke branch lain **kecuali user memintanya eksplisit**.
-- Branch yang berdiri sendiri berarti memang belum mau digabung. Jangan "rapikan" dengan menggabungkannya hanya karena kelihatan tertinggal dari `main`.
 - **`feat/sensor-telemetry-display` (`fa617ab`) DILARANG digabung** ke branch mana pun dulu — user memutuskan branch ini tetap terpisah. Boleh di-push, tidak boleh di-merge/rebase ke branch lain.
-- Semua branch `feat/*` lain saat ini satu garis leluhur (`main → feat/rfid-card-2fa → feat/attendance-checkout → feat/reports → feat/auth`). Konsekuensi: branch yang dibuat dari ujung garis itu ikut membawa commit branch di bawahnya.
-- Sebelum membuat branch baru: kalau fiturnya **mandiri**, buat dari `main` (`git checkout main && git checkout -b feat/<nama>`), bukan menumpuk di ujung garis fitur. Kalau memang bergantung pada branch lain, sebutkan ketergantungannya ke user lebih dulu.
-- Sebelum mengusulkan PR/merge, hitung dulu isi PR (`git log --oneline main..<branch>`) dan laporkan commit mana saja yang ikut — jangan biarkan PR membawa fitur lain tanpa sepengetahuan user.
 
-## Alur Branch Tetap: branch → cek user → push → merge develop → hapus branch
+## Alur Kerja Tetap: edit di `develop` → cek user → commit → push `develop` → merge `main`
 
-- Branch integrasi: `develop`. Fitur masuk `main` nanti hanya lewat `develop`.
+- Branch kerja utama: **`develop`**. Perubahan masuk `main` hanya setelah user cek dan meminta merge eksplisit.
 - Alur baku setiap pengerjaan, berurutan:
-  1. Kerjakan di branch baru: dari `main` bila fitur mandiri, atau dari branch induknya bila memang bergantung — sebutkan ketergantungannya ke user.
+  1. Kerjakan perubahan langsung di branch **`develop`** (tanpa membuat branch baru).
   2. User cek hasil dulu.
-  3. Push branch ke GitHub SETELAH user setuju.
-  4. Merge branch ke `develop` (branch yang SUDAH di-push dan lolos cek).
-  5. Hapus branch fitur setelah merge (lokal + remote), kecuali yang diperintah bertahan (`feat/sensor-telemetry-display`).
-- Etap izin tetap berlaku: commit/push/merge/delete-remote masing-masing perlu perintah eksplisit user.
+  3. Commit dan push `develop` ke GitHub **SETELAH** user setuju.
+  4. Merge `develop` ke `main` hanya bila user meminta eksplisit.
+- Tetap berlaku: commit/push/merge masing-masing perlu perintah eksplisit user.
 
 ## Port & Proses Latar: JANGAN tinggalkan server menyala
 
