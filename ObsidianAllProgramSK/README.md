@@ -39,6 +39,7 @@ Vault Obsidian berisi seluruh dokumen kerja proyek: spesifikasi produk (PRD), do
 | [communication-flow.md](docs/communication-flow.md) | Pola komunikasi, retry, autentikasi |
 | [cara-kerja-2fa.md](docs/cara-kerja-2fa.md) | Alur verifikasi 2FA wajah + sidik jari langkah demi langkah |
 | [plan-absensi-2fa-pipeline.md](docs/plan-absensi-2fa-pipeline.md) | Rencana implementasi pipeline absensi 2FA |
+| [plan-koneksi-face-service.md](docs/plan-koneksi-face-service.md) | Rancangan koneksi Next.js di server ↔ FastAPI di PC kelas (Tailscale/LAN/Tunnel) + shared secret |
 | [code-face-engine.md](docs/code-face-engine.md) | Telaah kode `face_engine.py` |
 | [code-main-py.md](docs/code-main-py.md) | Telaah kode `main.py` (FastAPI) |
 | [code-test-yunet-box.md](docs/code-test-yunet-box.md) | Catatan uji bounding box YuNet |
