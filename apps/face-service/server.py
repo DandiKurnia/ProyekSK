@@ -1,23 +1,35 @@
 """FastAPI local service untuk face recognition (YuNet + SFace).
 
-Jalan di komputer kelas lokal (port 8000). Hanya diakses localhost/LAN kelas.
+Jalan di PC kelas (port 8000). Dipanggil hanya oleh Route Handler Next.js (server-to-server).
 Contract PRD: ObsidianAllProgramSK/docs/face-recognition.md
 
-Jalankan:
-  uvicorn server:app --app-dir apps/face-service --host 127.0.0.1 --port 8000
+Jalankan (env FACE_SERVICE_KEY WAJIB, sama dengan FACE_SERVICE_KEY di Next.js):
+  uvicorn server:app --app-dir apps/face-service
+Host/port lewat env bawaan uvicorn: UVICORN_HOST (default 127.0.0.1), UVICORN_PORT (default 8000).
+Produksi: UVICORN_HOST=0.0.0.0 atau IP Tailscale PC kelas. JANGAN pakai port 8200.
 """
 
 # --- IMPORT LIBRARY ---
 import base64  # Decode teks base64 (kiriman webcam browser) jadi byte biner
+import hmac  # compare_digest: bandingkan kunci tanpa bocor lewat waktu respons
+import os  # Baca env FACE_SERVICE_KEY
 from typing import List, Optional  # Tipe untuk validasi skema request/response
 
 import cv2  # OpenCV: ubah byte gambar jadi matriks piksel BGR
 import numpy as np  # NumPy: tampung byte mentah sebelum didecode OpenCV
-from fastapi import FastAPI, HTTPException, status  # Framework API + kode error HTTP (400/404/422)
+from fastapi import FastAPI, HTTPException, Request, status  # Framework API + kode error HTTP (400/404/422)
 from fastapi.middleware.cors import CORSMiddleware  # Izinkan browser akses lintas port (3000 -> 8000)
+from fastapi.responses import JSONResponse  # Balasan 401 dari middleware kunci
 from pydantic import BaseModel, Field  # Validasi otomatis body JSON + dokumentasi Swagger
 
 import face_engine as fe  # Modul visi lokal: YuNet detect, SFace embed, cosine match, baca/tulis .npz
+
+# --- KUNCI BERSAMA (SHARED SECRET) DENGAN NEXT.JS ---
+# Gagal tertutup: tanpa kunci, server menolak start (tidak ada mode tanpa auth, termasuk dev).
+# Dev lokal cukup set FACE_SERVICE_KEY=dev di sini dan di apps/web/.env.local.
+FACE_SERVICE_KEY = os.environ.get("FACE_SERVICE_KEY", "").encode()
+if not FACE_SERVICE_KEY:
+    raise RuntimeError("FACE_SERVICE_KEY kosong: set env ini (nilai sama dengan di Next.js) sebelum start")
 
 # --- INISIALISASI APLIKASI FASTAPI ---
 app = FastAPI(
@@ -38,6 +50,16 @@ app.add_middleware(
     allow_methods=["*"],  # Izinkan semua metode HTTP (GET, POST, DELETE)
     allow_headers=["*"],  # Izinkan semua header (Content-Type, dsb.)
 )
+
+
+# Semua endpoint wajib header X-Face-Key, termasuk /health (membocorkan daftar NIS) dan /docs.
+# Cek hidup tanpa kunci: GET /api/face/health di Next.js, bukan langsung ke sini.
+@app.middleware("http")
+async def _cek_kunci(request: Request, call_next):
+    kunci = request.headers.get("x-face-key", "").encode()
+    if not hmac.compare_digest(kunci, FACE_SERVICE_KEY):
+        return JSONResponse({"detail": "X-Face-Key salah atau kosong"}, status_code=401)
+    return await call_next(request)
 
 # Muat database embedding wajah (`embeddings_yunet.npz`) ke RAM sekali saat server nyala.
 # Struktur `db`: dict {"student_id": np.ndarray shape (128,)}; tidak ada foto yang disimpan.

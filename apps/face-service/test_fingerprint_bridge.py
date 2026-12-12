@@ -189,9 +189,19 @@ def check_api():
     fake.feed("READY 0")
     fpm.bridge = fpm.FingerprintBridge(port="FAKE", opener=lambda p, b: fake)
 
+    import os
+
+    os.environ["FACE_SERVICE_KEY"] = "kunci-uji"  # server.py menolak start tanpa kunci
     import server  # dimuat setelah bridge diganti
 
-    with TestClient(server.app) as c:
+    # Kunci bersama: tanpa header / kunci salah -> 401 di semua endpoint.
+    # Tanpa `with`: lifespan (start bridge) tidak jalan, middleware tetap aktif.
+    anon = TestClient(server.app)
+    assert anon.get("/health").status_code == 401
+    assert anon.get("/fingerprint/status", headers={"X-Face-Key": "salah"}).status_code == 401
+    print("auth: tanpa kunci 401, kunci salah 401")
+
+    with TestClient(server.app, headers={"X-Face-Key": "kunci-uji"}) as c:
         fake.feed("BOOT AICI-FPv1.0")
         fake.feed("READY 0")
         time.sleep(0.4)
