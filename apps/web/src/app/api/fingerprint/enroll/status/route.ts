@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // GET /api/fingerprint/enroll/status?student_id=..&slot=..&re_enroll=0|1
 // Polling UI: menyelesaikan transaksi DB saat firmware melapor ENROLL_OK/ENROLL_FAIL.
 // re_enroll=0 -> slot dialokasikan request ini, jadi bila gagal slot dibersihkan (rollback A3).
 export const dynamic = "force-dynamic";
-
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 
 export async function GET(request: Request) {
   try {
@@ -14,9 +13,7 @@ export async function GET(request: Request) {
     const slot = Number(searchParams.get("slot"));
     const re_enroll = searchParams.get("re_enroll") !== "0";
 
-    const res = await fetch(`${FACE_URL}/fingerprint/enroll/status`, {
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await faceFetch("/fingerprint/enroll/status");
     if (!res.ok) throw new Error(`face-service HTTP ${res.status}`);
     const job = (await res.json()) as {
       active: boolean;
@@ -43,7 +40,7 @@ export async function GET(request: Request) {
 
     // Gagal: kembalikan status DB. Slot baru -> hapus sisa template di sensor.
     if (!re_enroll) {
-      await fetch(`${FACE_URL}/fingerprint/${slot}`, { method: "DELETE" }).catch(() => {});
+      await faceFetch(`/fingerprint/${slot}`, { method: "DELETE" }).catch(() => {});
       await supabaseServer
         .from("students")
         .update({ fingerprint_status: "not_enrolled", fingerprint_slot: null })
@@ -58,7 +55,7 @@ export async function GET(request: Request) {
   } catch (err: unknown) {
     return NextResponse.json(
       { done: false, error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

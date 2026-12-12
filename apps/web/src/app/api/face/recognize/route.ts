@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 
 // POST /api/face/recognize { image_base64, min_confidence? }
 // Diteruskan apa adanya ke POST /recognize face-service (contract: face-recognition.md).
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
-
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
@@ -18,7 +17,7 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const res = await fetch(`${FACE_URL}/recognize`, {
+    const res = await faceFetch("/recognize", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -28,7 +27,7 @@ export async function POST(request: Request) {
           : {}),
         ...(body.margin !== undefined ? { margin: body.margin } : {}),
       }),
-      signal: AbortSignal.timeout(25000),
+      timeoutMs: 25000,
     });
     const data = await res.json();
     if (data.match && data.student_id) {
@@ -57,7 +56,7 @@ export async function POST(request: Request) {
         match: false,
         error: err instanceof Error ? err.message : String(err),
       },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

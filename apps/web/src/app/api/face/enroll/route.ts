@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // POST /api/face/enroll { student_id, images_base64[] }
 // Operasi DESTUKTIF (re-enroll menimpa data lama) — hanya untuk operator.
 // Diteruskan ke POST /enroll face-service (contract: prd-students.md §3).
 export const dynamic = "force-dynamic";
-
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 
 export async function POST(request: Request) {
   try {
@@ -26,14 +25,14 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const res = await fetch(`${FACE_URL}/enroll`, {
+    const res = await faceFetch("/enroll", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         student_id,
         images_base64: body.images_base64,
       }),
-      signal: AbortSignal.timeout(60000),
+      timeoutMs: 60000,
     });
     const data = await res.json();
     if (res.ok && data.enrolled) {
@@ -46,9 +45,9 @@ export async function POST(request: Request) {
       const syncOk = !dbError && updated && updated.length > 0;
       if (!syncOk) {
         // Rollback (A3): hapus embedding yatim dari .npz agar tidak ada wajah tanpa induk.
-        await fetch(`${FACE_URL}/enroll/${encodeURIComponent(student_id)}`, {
+        await faceFetch(`/enroll/${encodeURIComponent(student_id)}`, {
           method: "DELETE",
-          signal: AbortSignal.timeout(15000),
+          timeoutMs: 15000,
         }).catch(() => {});
         return NextResponse.json(
           {
@@ -70,7 +69,7 @@ export async function POST(request: Request) {
         enrolled: false,
         error: err instanceof Error ? err.message : String(err),
       },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 export const dynamic = "force-dynamic";
 
@@ -120,11 +121,10 @@ export async function GET(request: Request) {
 // Otak penentu absensi (prd-attendance.md §3 langkah 5): BUKAN browser yang dipercaya,
 // melainkan sesi 2FA di face-service. Urutan: cek siswa -> cek sesi verified/fresh ->
 // hitung present/late -> upsert idempoten -> konsumsi sesi -> LED (best-effort).
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 const SESSION_MAX_AGE_S = 120; // bukti verified kedaluwarsa setelah 2 menit (anti-replay)
 
-async function faceFetch(path: string, init?: RequestInit) {
-  const res = await fetch(`${FACE_URL}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
+async function faceJson(path: string, init?: RequestInit) {
+  const res = await faceFetch(path, init);
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
 }
@@ -173,7 +173,7 @@ export async function POST(request: Request) {
 
     // 2. Bukti 2FA: sesi di face-service harus verified untuk siswa ini + masih segar.
     //    Faktor cocok = slot cocok (jari) ATAU UID terikat (kartu).
-    const sess = await faceFetch("/fingerprint/session");
+    const sess = await faceJson("/fingerprint/session");
     if (sess.status !== 200 || !sess.data || typeof sess.data !== "object")
       return NextResponse.json({ error: "face-service tidak terjangkau" }, { status: 502 });
     const s: Record<string, unknown> = sess.data; // batas jaringan: field divalidasi satu per satu di bawah
@@ -296,13 +296,13 @@ export async function POST(request: Request) {
     if (!current) throw new Error("gagal membaca baris absensi");
 
     // 6. Konsumsi bukti (sekali pakai). LED hijau hanya untuk absensi yang benar-benar sah.
-    void faceFetch("/fingerprint/session", { method: "DELETE" });
+    void faceFetch("/fingerprint/session", { method: "DELETE" }).catch(() => {});
     if (!isAudit)
       void faceFetch("/fingerprint/led", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
-      });
+      }).catch(() => {});
 
     return NextResponse.json(
       {
@@ -319,7 +319,7 @@ export async function POST(request: Request) {
   } catch (err: unknown) {
     return NextResponse.json(
       { error: errText(err) },
-      { status: 500 }
+      { status: faceErrorStatus(err, 500) }
     );
   }
 }

@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // POST /api/rfid/enroll { student_id }
 // Buka jendela tempel kartu 15 dtk di firmware (satu board dengan R503).
 // Penulisan rfid_cards TIDAK di sini, melainkan saat polling status -> /rfid/enroll/status.
 export const dynamic = "force-dynamic";
-
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 
 export async function POST(request: Request) {
   try {
@@ -28,11 +27,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const res = await fetch(`${FACE_URL}/rfid/enroll`, {
+    const res = await faceFetch("/rfid/enroll", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ student_id: studentId }),
-      signal: AbortSignal.timeout(5000),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -45,7 +43,7 @@ export async function POST(request: Request) {
   } catch (err: unknown) {
     return NextResponse.json(
       { started: false, error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

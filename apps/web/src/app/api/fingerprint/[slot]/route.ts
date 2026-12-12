@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // DELETE /api/fingerprint/[slot]?student_id=..
 // Hapus template dari sensor fisik + setel fingerprint_status='not_enrolled' & slot=NULL di DB.
 export const dynamic = "force-dynamic";
-
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 
 export async function DELETE(
   request: Request,
@@ -21,9 +20,8 @@ export async function DELETE(
     const student_id = (searchParams.get("student_id") ?? "").trim();
 
     // Hapus dari sensor via face-service
-    const res = await fetch(`${FACE_URL}/fingerprint/${slot}`, {
+    const res = await faceFetch(`/fingerprint/${slot}`, {
       method: "DELETE",
-      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { detail?: string };
@@ -46,7 +44,7 @@ export async function DELETE(
   } catch (err: unknown) {
     return NextResponse.json(
       { deleted: false, error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

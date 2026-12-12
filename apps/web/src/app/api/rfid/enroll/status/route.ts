@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // GET /api/rfid/enroll/status?student_id=X
 // Polling jendela daftar kartu. Saat firmware melaporkan CARD_OK, UID diikat ke
 // siswa di sini (service role) - face-service tidak memegang kredensial database.
 export const dynamic = "force-dynamic";
-
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 
 export async function GET(request: Request) {
   try {
@@ -15,9 +14,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "student_id wajib diisi" }, { status: 400 });
     }
 
-    const res = await fetch(`${FACE_URL}/rfid/enroll/status`, {
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await faceFetch("/rfid/enroll/status");
     const data = (await res.json().catch(() => ({}))) as {
       stage?: string;
       ok?: boolean | null;
@@ -63,7 +60,7 @@ export async function GET(request: Request) {
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // POST /api/fingerprint/enroll { student_id, slot? }
 // Alur (A2/A3): alokasikan slot dulu -> tandai DB pending -> kirim ENROLL.
 // Balik { started, slot, re_enroll } agar polling status tahu apakah slot baru/total menimpa.
 export const dynamic = "force-dynamic";
 
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 const MAX_SLOT = 200;
 
 export async function POST(request: Request) {
@@ -58,11 +58,11 @@ export async function POST(request: Request) {
       .eq("student_id", student_id);
     if (pendError) throw pendError;
 
-    const res = await fetch(`${FACE_URL}/fingerprint/enroll`, {
+    const res = await faceFetch("/fingerprint/enroll", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ slot }),
-      signal: AbortSignal.timeout(5000), // hanya kirim perintah; polling via /enroll/status
+      timeoutMs: 5000, // hanya kirim perintah; polling via /enroll/status
     });
     if (!res.ok) {
       const detail = (await res.json().catch(() => ({}))) as { detail?: string };
@@ -75,7 +75,7 @@ export async function POST(request: Request) {
   } catch (err: unknown) {
     return NextResponse.json(
       { started: false, error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }

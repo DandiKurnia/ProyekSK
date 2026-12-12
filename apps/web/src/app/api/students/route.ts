@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
@@ -113,8 +114,6 @@ export async function POST(request: Request) {
 // Urutan: purge embedding .npz -> hapus riwayat attendance -> hapus baris induk.
 // Bila face-service tidak bisa memastikan embedding terhapus, batalkan supaya
 // tidak ada wajah yatim yang masih ikut dicocokkan oleh /recognize.
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
-
 export async function DELETE(request: Request) {
   try {
     const student_id = (
@@ -127,10 +126,10 @@ export async function DELETE(request: Request) {
     // 1. Purge embedding lokal. 404 = memang tidak pernah enroll (aman dilanjut).
     let facePurged = false;
     try {
-      const res = await fetch(
-        `${FACE_URL}/enroll/${encodeURIComponent(student_id)}`,
-        { method: "DELETE", signal: AbortSignal.timeout(15000) }
-      );
+      const res = await faceFetch(`/enroll/${encodeURIComponent(student_id)}`, {
+        method: "DELETE",
+        timeoutMs: 15000,
+      });
       if (res.ok) facePurged = true;
       else if (res.status !== 404) {
         return NextResponse.json(
@@ -141,11 +140,11 @@ export async function DELETE(request: Request) {
     } catch (err: unknown) {
       return NextResponse.json(
         {
-          error: `face-service tidak terjangkau (${
+          error: `${
             err instanceof Error ? err.message : String(err)
-          }). Dibatalkan agar tidak ada embedding yatim.`,
+          }. Hapus siswa dibatalkan agar tidak ada embedding yatim.`,
         },
-        { status: 502 }
+        { status: faceErrorStatus(err) }
       );
     }
 

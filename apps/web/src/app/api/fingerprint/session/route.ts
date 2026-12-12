@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
+import { faceErrorStatus, faceFetch } from "@/lib/face-service";
 import { supabaseServer } from "@/lib/supabase-server";
 // POST /api/fingerprint/session { student_id, ttl? }
 // Buka jendela verifikasi lokal saat wajah terkunci. Faktor kedua = sidik jari
 // ATAU kartu RFID: Route Handler yang membaca slot + UID terikat dari Supabase,
 // face-service tidak pernah memegang kredensial database.
 export const dynamic = "force-dynamic";
-
-const FACE_URL = process.env.FACE_SERVICE_URL ?? "http://127.0.0.1:8000";
 
 export async function POST(request: Request) {
   try {
@@ -36,48 +35,44 @@ export async function POST(request: Request) {
       );
     }
 
-    const res = await fetch(`${FACE_URL}/fingerprint/session`, {
+    const res = await faceFetch("/fingerprint/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ student_id: studentId, slot, uids, ttl: body.ttl }),
-      signal: AbortSignal.timeout(5000),
     });
     const data = await res.json();
     return NextResponse.json(data, { status: res.status });
   } catch (err: unknown) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }
 
 export async function GET() {
   try {
-    const res = await fetch(`${FACE_URL}/fingerprint/session`, {
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await faceFetch("/fingerprint/session");
     const data = await res.json();
     return NextResponse.json(data, { status: res.status });
   } catch (err: unknown) {
     return NextResponse.json(
       { state: "error", error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }
 
 export async function DELETE() {
   try {
-    const res = await fetch(`${FACE_URL}/fingerprint/session`, {
+    const res = await faceFetch("/fingerprint/session", {
       method: "DELETE",
-      signal: AbortSignal.timeout(5000),
     });
     return NextResponse.json(await res.json(), { status: res.status });
   } catch (err: unknown) {
     return NextResponse.json(
       { state: "error", error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
+      { status: faceErrorStatus(err) }
     );
   }
 }
